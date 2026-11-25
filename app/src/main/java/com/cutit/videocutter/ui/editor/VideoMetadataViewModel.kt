@@ -30,18 +30,19 @@ class VideoMetadataViewModel(private val repository: VideoMetadataRepository) : 
     private var rangeThumbnailJob: Job? = null
     private var loadedUri: Uri? = null
     private var loadedMetadata: VideoMetadata? = null
+    private var lastLoadedRangeKey: Triple<Uri, Long, Long>? = null
 
     fun load(uri: Uri) {
         loadJob?.cancel()
         rangeThumbnailJob?.cancel()
         loadedUri = uri
         loadedMetadata = null
+        lastLoadedRangeKey = null
         loadJob = viewModelScope.launch {
             _uiState.value = VideoMetadataUiState(isLoading = true)
             try {
                 val metadata = repository.inspect(uri)
                 loadedMetadata = metadata
-                // HomeScreen requests frames for the actual visible selection/zoom window.
                 _uiState.value = VideoMetadataUiState(metadata = metadata)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -51,17 +52,24 @@ class VideoMetadataViewModel(private val repository: VideoMetadataRepository) : 
         }
     }
 
-    /** Debounced thumbnail extraction follows the zoomed timeline window. */
+    /** Debounced and cached thumbnail extraction following the visible timeline window. */
     fun loadThumbnailsForRange(uri: Uri, startMs: Long, endMs: Long) {
         val metadata = loadedMetadata ?: return
         if (loadedUri != uri || endMs <= startMs) return
+        // Quantize to 200ms buckets so tiny slider movements don't thrash MediaMetadataRetriever.
+        val bucketStart = (startMs / 200L) * 200L
+        val bucketEnd = ((endMs + 199L) / 200L) * 200L
+        val cacheKey = Triple(uri, bucketStart, bucketEnd)
+        if (cacheKey == lastLoadedRangeKey && _uiState.value.thumbnails.isNotEmpty()) return
+
         rangeThumbnailJob?.cancel()
         rangeThumbnailJob = viewModelScope.launch {
-            delay(250L)
+            delay(220L)
             _uiState.value = _uiState.value.copy(isLoadingThumbnails = true)
             try {
                 val thumbnails = repository.loadThumbnails(uri, metadata, startMs, endMs, count = 10)
                 if (loadedUri == uri) {
+                    lastLoadedRangeKey = cacheKey
                     _uiState.value = _uiState.value.copy(thumbnails = thumbnails, isLoadingThumbnails = false)
                 }
             } catch (cancelled: CancellationException) {

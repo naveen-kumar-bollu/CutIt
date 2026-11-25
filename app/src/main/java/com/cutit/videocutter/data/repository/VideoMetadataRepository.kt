@@ -4,9 +4,11 @@ import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import com.cutit.videocutter.domain.model.VideoMetadata
 import com.cutit.videocutter.media.metadata.VideoThumbnail
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 interface VideoMetadataRepository {
@@ -24,6 +26,7 @@ class DefaultVideoMetadataRepository(context: Context) : VideoMetadataRepository
     private val appContext = context.applicationContext
 
     override suspend fun inspect(uri: Uri): VideoMetadata = withContext(Dispatchers.IO) {
+        val (displayName, fileSizeBytes) = queryFileInfo(uri)
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(appContext, uri)
@@ -33,11 +36,40 @@ class DefaultVideoMetadataRepository(context: Context) : VideoMetadataRepository
                 height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull(),
                 bitrateBitsPerSecond = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull(),
                 mimeType = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE),
-                rotationDegrees = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()?.mod(360) ?: 0
+                rotationDegrees = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()?.mod(360) ?: 0,
+                displayName = displayName,
+                fileSizeBytes = fileSizeBytes
             )
         } finally {
             retriever.release()
         }
+    }
+
+    private fun queryFileInfo(uri: Uri): Pair<String?, Long?> {
+        var name: String? = null
+        var size: Long? = null
+        runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx).takeIf { it > 0L }
+                }
+            }
+        }
+        if (size == null) {
+            size = runCatching {
+                appContext.contentResolver.openAssetFileDescriptor(uri, "r")?.use { it.length.takeIf { len -> len > 0L } }
+            }.getOrNull()
+        }
+        return name to size
     }
 
     override suspend fun loadThumbnails(
@@ -62,6 +94,7 @@ class DefaultVideoMetadataRepository(context: Context) : VideoMetadataRepository
                 val targetHeight = (targetWidth.toFloat() * displayHeight / displayWidth).toInt().coerceAtLeast(1)
                 buildList {
                     repeat(count) { index ->
+                        ensureActive()
                         val timeMs = (rangeStart + ((index + 0.5) * rangeDuration / count).toLong())
                             .coerceIn(rangeStart, (rangeEnd - 1L).coerceAtLeast(rangeStart))
                         val frame = extractScaledFrame(retriever, timeMs * 1_000L, targetWidth, targetHeight)

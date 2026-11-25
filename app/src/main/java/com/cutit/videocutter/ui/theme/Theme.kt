@@ -18,6 +18,13 @@ private val CutItColorScheme = darkColorScheme(
     onSurface = CutItText,
     surfaceVariant = CutItSurfaceVariant,
     onSurfaceVariant = CutItMuted,
+    surfaceContainerLowest = CutItBackground,
+    surfaceContainerLow = androidx.compose.ui.graphics.Color(0xFF0E1219),
+    surfaceContainer = CutItSurface,
+    surfaceContainerHigh = CutItSurfaceHigh,
+    surfaceContainerHighest = CutItSurfaceVariant,
+    outline = CutItSurfaceVariant,
+    outlineVariant = CutItSurfaceHigh,
     error = CutItError,
     onError = ColorOnDark
 )
