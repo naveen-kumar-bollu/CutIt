@@ -1,6 +1,7 @@
 package com.cutit.videocutter.ui.export
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -20,8 +22,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,6 +31,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cutit.videocutter.data.media.MediaStoreOutputHelper
 import com.cutit.videocutter.domain.model.ExportMode
@@ -80,19 +84,24 @@ fun ExportPanel(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("Export", style = MaterialTheme.typography.titleLarge)
                     Text(
                         activeOptionsSummary,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
                 if (estimatedBytes != null && !state.isInspecting) {
                     Text(
                         "Est. ${formatFileSize(estimatedBytes)}",
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(start = 10.dp)
                     )
                 }
             }
@@ -113,7 +122,11 @@ fun ExportPanel(
                                 onClick = { if (compatible) viewModel.selectContainer(container) },
                                 enabled = compatible && !state.isExporting,
                                 label = {
-                                    Text(if (container.isAudioOnly) "${container.name} · Audio" else container.name)
+                                    Text(
+                                        if (container.isAudioOnly) "${container.name} · Audio" else container.name,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             )
                         }
@@ -127,84 +140,73 @@ fun ExportPanel(
                         )
                     }
 
-                    val hasPrimaryTrack = if (state.isAudioOnlySelected) {
-                        state.selectedStreamIndexes.any { idx ->
-                            state.analysis.streams.any { it.index == idx && it.type == MediaStreamType.AUDIO }
-                        }
-                    } else {
-                        state.selectedStreamIndexes.any { idx ->
-                            state.analysis.streams.any { it.index == idx && it.type == MediaStreamType.VIDEO }
-                        }
-                    }
-                    val canExport = !state.isInspecting &&
-                        !state.isExporting &&
-                        state.selectedContainer != null &&
-                        hasPrimaryTrack &&
-                        exportedDurationMs > 0L
-
-                    // Primary one-tap export button (Movies/CutIt on Android 10+, or file picker on older APIs).
-                    Button(
-                        onClick = {
-                            state.selectedContainer?.let { container ->
-                                if (directSaveAvailable) onQuickExport(container) else onChooseOutput(container)
-                            }
-                        },
-                        enabled = canExport,
+                    // Dedicated full-width disclosure bar for advanced export options (never crowds or wraps).
+                    Surface(
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { showMoreOptions = !showMoreOptions }
                     ) {
-                        val actionLabel = when {
-                            state.isExporting -> "Exporting…"
-                            directSaveAvailable && state.isAudioOnlySelected -> "Save audio to Music/CutIt"
-                            directSaveAvailable && trimMode == TrimMode.REMOVE_SELECTION -> "Cut out & save to Movies/CutIt"
-                            directSaveAvailable -> "Save to Movies/CutIt"
-                            state.isAudioOnlySelected -> "Extract audio (${state.selectedContainer?.name})"
-                            trimMode == TrimMode.REMOVE_SELECTION -> "Cut out & export"
-                            else -> "Choose output and export"
-                        }
-                        Text(actionLabel)
-                    }
-
-                    // Secondary row: "Save to another folder…" + "More options" toggle (keeps screen uncluttered).
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        if (directSaveAvailable) {
-                            TextButton(
-                                onClick = { state.selectedContainer?.let(onChooseOutput) },
-                                enabled = canExport,
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                            ) { Text("Save to another folder…", style = MaterialTheme.typography.labelMedium) }
-                        } else {
-                            Text("", style = MaterialTheme.typography.labelSmall)
-                        }
-                        TextButton(
-                            onClick = { showMoreOptions = !showMoreOptions },
-                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 11.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
+                            Column(
+                                modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Text(
+                                    "More options",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    if (state.isAudioOnlySelected) "Mode · Streams" else "Mode · Resolution · Rotation · Streams",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Text(
-                                if (showMoreOptions) "Hide options ▲" else "More options ▼",
+                                if (showMoreOptions) "Hide ▲" else "Show ▼",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
 
-                    // Collapsible advanced export options (Resolution, Mode, Mute, Rotation, Streams).
+                    // Collapsible advanced export options (Mode, Resolution, Mute, Rotation, Streams).
                     AnimatedVisibility(visible = showMoreOptions) {
-                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
+                        Column(
+                            modifier = Modifier.padding(top = 2.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                             Text("Processing mode", style = MaterialTheme.typography.titleSmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 ExportMode.entries.forEach { mode ->
                                     FilterChip(
                                         selected = state.selectedMode == mode,
                                         onClick = { viewModel.selectMode(mode) },
                                         enabled = !state.isExporting,
-                                        label = { Text(if (mode == ExportMode.FAST_STREAM_COPY) "Fast copy (default)" else "Precision") }
+                                        label = {
+                                            Text(
+                                                if (mode == ExportMode.FAST_STREAM_COPY) "Fast copy (default)" else "Precision",
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     )
                                 }
                             }
@@ -234,7 +236,11 @@ fun ExportPanel(
                                             onClick = { viewModel.setResolutionPreset(preset) },
                                             enabled = !state.isExporting,
                                             label = {
-                                                Text(if (preset == ResolutionPreset.ORIGINAL) "Original (Copy)" else preset.label)
+                                                Text(
+                                                    if (preset == ResolutionPreset.ORIGINAL) "Original (Copy)" else preset.label,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
                                             }
                                         )
                                     }
@@ -250,7 +256,13 @@ fun ExportPanel(
                                             selected = state.isAudioMuted,
                                             onClick = { viewModel.toggleMuteAudio() },
                                             enabled = !state.isExporting,
-                                            label = { Text(if (state.isAudioMuted) "Audio muted" else "Mute audio") }
+                                            label = {
+                                                Text(
+                                                    if (state.isAudioMuted) "Audio muted" else "Mute audio",
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
                                         )
                                     }
                                     listOf(0, 90, 180, 270).forEach { deg ->
@@ -258,12 +270,19 @@ fun ExportPanel(
                                             selected = state.rotationDegrees == deg,
                                             onClick = { viewModel.setRotation(deg) },
                                             enabled = !state.isExporting,
-                                            label = { Text(if (deg == 0) "0°" else "↻ ${deg}°") }
+                                            label = {
+                                                Text(
+                                                    if (deg == 0) "0°" else "↻ ${deg}°",
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
                                         )
                                     }
                                 }
                             }
 
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             Text("Streams", style = MaterialTheme.typography.titleSmall)
                             state.analysis.streams.filter { it.type != MediaStreamType.OTHER }.forEach { stream ->
                                 val supportedByMode = when {
@@ -278,6 +297,77 @@ fun ExportPanel(
                                 ) {
                                     if (!state.isExporting) viewModel.toggleStream(stream)
                                 }
+                            }
+                        }
+                    }
+
+                    val hasPrimaryTrack = if (state.isAudioOnlySelected) {
+                        state.selectedStreamIndexes.any { idx ->
+                            state.analysis.streams.any { it.index == idx && it.type == MediaStreamType.AUDIO }
+                        }
+                    } else {
+                        state.selectedStreamIndexes.any { idx ->
+                            state.analysis.streams.any { it.index == idx && it.type == MediaStreamType.VIDEO }
+                        }
+                    }
+                    val canExport = !state.isInspecting &&
+                        !state.isExporting &&
+                        state.selectedContainer != null &&
+                        hasPrimaryTrack &&
+                        exportedDurationMs > 0L
+
+                    // Save action buttons grouped cleanly with clear primary/secondary visual hierarchy.
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = {
+                                state.selectedContainer?.let { container ->
+                                    if (directSaveAvailable) onQuickExport(container) else onChooseOutput(container)
+                                }
+                            },
+                            enabled = canExport,
+                            shape = RoundedCornerShape(14.dp),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            val actionLabel = when {
+                                state.isExporting -> "Exporting…"
+                                directSaveAvailable && state.isAudioOnlySelected -> "Save audio to Music/CutIt"
+                                directSaveAvailable && trimMode == TrimMode.REMOVE_SELECTION -> "Cut out & save to Movies/CutIt"
+                                directSaveAvailable -> "Save to Movies/CutIt"
+                                state.isAudioOnlySelected -> "Extract audio (${state.selectedContainer?.name})"
+                                trimMode == TrimMode.REMOVE_SELECTION -> "Cut out & export"
+                                else -> "Choose output and export"
+                            }
+                            Text(
+                                actionLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        if (directSaveAvailable) {
+                            OutlinedButton(
+                                onClick = { state.selectedContainer?.let(onChooseOutput) },
+                                enabled = canExport,
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.55f),
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 11.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    "Save to another folder…",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }

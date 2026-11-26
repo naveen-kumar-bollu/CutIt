@@ -98,6 +98,31 @@ class CutItUnitTest {
     }
 
     @Test
+    fun editorPlayheadAlwaysStaysWithinSelectionBoundaries() {
+        val vm = EditorViewModel()
+        vm.setDuration(60_000L)
+        vm.setStart(10_000L)
+        vm.setEnd(40_000L)
+        assertEquals(10_000L, vm.uiState.value.playheadMs)
+
+        // Seeking before IN or after OUT clamps strictly inside [10_000, 40_000].
+        vm.setPlayhead(2_000L)
+        assertEquals(10_000L, vm.uiState.value.playheadMs)
+        vm.setPlayhead(55_000L)
+        assertEquals(40_000L, vm.uiState.value.playheadMs)
+
+        // Pulling OUT left of playhead clamps playhead to the new OUT.
+        vm.setPlayhead(35_000L)
+        vm.setEnd(25_000L)
+        assertEquals(25_000L, vm.uiState.value.playheadMs)
+
+        // Pushing IN right of playhead clamps playhead to the new IN.
+        vm.setPlayhead(15_000L)
+        vm.setStart(20_000L)
+        assertEquals(20_000L, vm.uiState.value.playheadMs)
+    }
+
+    @Test
     fun audioOnlyM4aCopyCompatibility() {
         val aac = MediaStream(index = 1, type = MediaStreamType.AUDIO, codec = "aac", language = "eng")
         val opus = MediaStream(index = 2, type = MediaStreamType.AUDIO, codec = "opus")

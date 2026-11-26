@@ -79,6 +79,15 @@ class EditorViewModel : ViewModel() {
         _uiState.update { it.copy(canUndo = undoStack.isNotEmpty()) }
     }
 
+    private fun clampPlayhead(positionMs: Long, durationMs: Long, selection: TrimSelection?, trimMode: TrimMode): Long {
+        if (durationMs <= 0L) return 0L
+        return if (trimMode == TrimMode.KEEP_SELECTION && selection != null) {
+            positionMs.coerceIn(selection.startMs, selection.endMs)
+        } else {
+            positionMs.coerceIn(0L, durationMs)
+        }
+    }
+
     fun undo() {
         val previous = undoStack.removeLastOrNull() ?: return
         _uiState.update { current ->
@@ -86,8 +95,10 @@ class EditorViewModel : ViewModel() {
             if (maxDur <= 0L) return@update current.copy(canUndo = undoStack.isNotEmpty())
             val start = previous.startMs.coerceIn(0L, (maxDur - 1L).coerceAtLeast(0L))
             val end = previous.endMs.coerceIn((start + 1L).coerceAtMost(maxDur), maxDur)
+            val restored = TrimSelection(start, end)
             current.copy(
-                selection = TrimSelection(start, end),
+                selection = restored,
+                playheadMs = clampPlayhead(current.playheadMs, maxDur, restored, current.trimMode),
                 canUndo = undoStack.isNotEmpty(),
                 startError = null,
                 endError = null
@@ -99,12 +110,16 @@ class EditorViewModel : ViewModel() {
         recordUndoSnapshot()
         _uiState.update { current ->
             if (current.durationMs <= 0L) current
-            else current.copy(
-                selection = TrimSelection(0L, current.durationMs),
-                canUndo = undoStack.isNotEmpty(),
-                startError = null,
-                endError = null
-            )
+            else {
+                val full = TrimSelection(0L, current.durationMs)
+                current.copy(
+                    selection = full,
+                    playheadMs = clampPlayhead(current.playheadMs, current.durationMs, full, current.trimMode),
+                    canUndo = undoStack.isNotEmpty(),
+                    startError = null,
+                    endError = null
+                )
+            }
         }
     }
 
@@ -129,6 +144,7 @@ class EditorViewModel : ViewModel() {
                 current.copy(
                     trimMode = mode,
                     selection = updatedSelection,
+                    playheadMs = clampPlayhead(current.playheadMs, current.durationMs, updatedSelection, mode),
                     canUndo = undoStack.isNotEmpty(),
                     startError = null,
                     endError = null
@@ -202,7 +218,11 @@ class EditorViewModel : ViewModel() {
     }
 
     fun setPlayhead(positionMs: Long) {
-        _uiState.update { current -> current.copy(playheadMs = positionMs.coerceIn(0L, current.durationMs)) }
+        _uiState.update { current ->
+            current.copy(
+                playheadMs = clampPlayhead(positionMs, current.durationMs, current.selection, current.trimMode)
+            )
+        }
     }
 
     fun setStart(startMs: Long, recordUndo: Boolean = false) {
@@ -225,7 +245,15 @@ class EditorViewModel : ViewModel() {
             when {
                 startMs != null && start >= end -> current.copy(startError = "Start must be before end")
                 endMs != null && end <= start -> current.copy(endError = "End must be after start")
-                else -> current.copy(selection = TrimSelection(start, end), startError = null, endError = null)
+                else -> {
+                    val updated = TrimSelection(start, end)
+                    current.copy(
+                        selection = updated,
+                        playheadMs = clampPlayhead(current.playheadMs, duration, updated, current.trimMode),
+                        startError = null,
+                        endError = null
+                    )
+                }
             }
         }
     }

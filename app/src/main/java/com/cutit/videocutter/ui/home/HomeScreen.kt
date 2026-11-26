@@ -575,10 +575,22 @@ private fun VideoWorkspace(
         val startMs = editorState.selection?.startMs ?: return@LaunchedEffect
         if (durationMs <= 0L) return@LaunchedEffect
         val resumePlayback = player.isPlaying
-        player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-        player.seekTo(startMs)
+        player.setSeekParameters(SeekParameters.EXACT)
+        player.seekTo(startMs.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L)))
         editorViewModel.setPlayhead(startMs)
         if (resumePlayback) player.play()
+    }
+
+    LaunchedEffect(player, editorState.selection?.endMs, editorState.trimMode, durationMs) {
+        val range = editorState.selection ?: return@LaunchedEffect
+        if (durationMs <= 0L || editorState.trimMode != TrimMode.KEEP_SELECTION) return@LaunchedEffect
+        if (player.currentPosition > range.endMs) {
+            val target = range.endMs.coerceAtMost((durationMs - 1L).coerceAtLeast(0L)).coerceAtLeast(range.startMs)
+            player.pause()
+            player.setSeekParameters(SeekParameters.EXACT)
+            player.seekTo(target)
+            editorViewModel.setPlayhead(range.endMs)
+        }
     }
 
     LaunchedEffect(player, editorState.selection?.startMs, editorState.selection?.endMs, editorState.trimMode, editorState.isLooping, durationMs) {
@@ -586,26 +598,27 @@ private fun VideoWorkspace(
         val mode = editorState.trimMode
         val loop = editorState.isLooping
         while (true) {
-            val position = player.currentPosition.coerceAtLeast(0L)
             if (selectedRange != null && player.isPlaying) {
+                val position = player.currentPosition.coerceAtLeast(0L)
                 if (mode == TrimMode.KEEP_SELECTION) {
                     if (position >= selectedRange.endMs) {
                         if (loop) {
-                            player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                            player.setSeekParameters(SeekParameters.EXACT)
                             player.seekTo(selectedRange.startMs)
                             editorViewModel.setPlayhead(selectedRange.startMs)
                         } else {
                             player.pause()
-                            player.seekTo(selectedRange.endMs.coerceAtMost((durationMs - 1L).coerceAtLeast(0L)))
+                            player.setSeekParameters(SeekParameters.EXACT)
+                            player.seekTo(selectedRange.endMs.coerceAtMost((durationMs - 1L).coerceAtLeast(0L)).coerceAtLeast(selectedRange.startMs))
                             editorViewModel.setPlayhead(selectedRange.endMs)
                         }
                     } else {
-                        editorViewModel.setPlayhead(position)
+                        editorViewModel.setPlayhead(position.coerceIn(selectedRange.startMs, selectedRange.endMs))
                     }
                 } else {
                     if (position in selectedRange.startMs until selectedRange.endMs) {
                         if (selectedRange.endMs < durationMs) {
-                            player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                            player.setSeekParameters(SeekParameters.EXACT)
                             player.seekTo(selectedRange.endMs)
                             editorViewModel.setPlayhead(selectedRange.endMs)
                         } else if (loop) {
@@ -623,8 +636,6 @@ private fun VideoWorkspace(
                         editorViewModel.setPlayhead(position)
                     }
                 }
-            } else {
-                editorViewModel.setPlayhead(position)
             }
             delay(50L)
         }
@@ -632,12 +643,23 @@ private fun VideoWorkspace(
 
     val selection = editorState.selection
 
+    fun clampPlayheadForMode(targetMs: Long): Long {
+        if (durationMs <= 0L) return 0L
+        val range = editorState.selection
+        return if (range != null && editorState.trimMode == TrimMode.KEEP_SELECTION) {
+            targetMs.coerceIn(range.startMs, range.endMs)
+        } else {
+            targetMs.coerceIn(0L, durationMs)
+        }
+    }
+
     fun seekToPosition(targetMs: Long, exact: Boolean = false) {
         if (durationMs <= 0L) return
-        val clamped = targetMs.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L))
+        val clamped = clampPlayheadForMode(targetMs)
+        val playerTarget = clamped.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L))
         player.pause()
         player.setSeekParameters(if (exact) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
-        player.seekTo(clamped)
+        player.seekTo(playerTarget)
         editorViewModel.setPlayhead(clamped)
     }
 
@@ -649,7 +671,7 @@ private fun VideoWorkspace(
             } else null
         } ?: 30f
         val frameDurationMs = (1_000f / frameRate).roundToLong().coerceAtLeast(1L)
-        val target = (player.currentPosition + direction * frameDurationMs).coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L))
+        val target = clampPlayheadForMode(editorState.playheadMs + direction * frameDurationMs)
         seekToPosition(target, exact = true)
     }
 
@@ -659,7 +681,7 @@ private fun VideoWorkspace(
         if (newStart != range.startMs) {
             val resumePlayback = player.isPlaying
             player.pause()
-            player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+            player.setSeekParameters(SeekParameters.EXACT)
             editorViewModel.setStart(newStart, recordUndo = true)
             player.seekTo(newStart)
             if (resumePlayback) player.play()
@@ -672,8 +694,8 @@ private fun VideoWorkspace(
         if (newEnd != range.endMs) {
             editorViewModel.setEnd(newEnd, recordUndo = true)
             player.pause()
-            player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-            player.seekTo((newEnd - 1L).coerceAtLeast(0L))
+            player.setSeekParameters(SeekParameters.EXACT)
+            player.seekTo((newEnd - 1L).coerceAtLeast(range.startMs))
             editorViewModel.setPlayhead(newEnd)
         }
     }
@@ -706,7 +728,7 @@ private fun VideoWorkspace(
         } else {
             (range.startMs - 2_000L).coerceAtLeast(0L)
         }
-        player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        player.setSeekParameters(SeekParameters.EXACT)
         player.seekTo(target)
         editorViewModel.setPlayhead(target)
         player.play()
@@ -801,10 +823,15 @@ private fun VideoWorkspace(
                     if (player.isPlaying) {
                         player.pause()
                     } else {
-                        if (selection != null && editorState.trimMode == TrimMode.KEEP_SELECTION &&
-                            player.currentPosition !in selection.startMs until selection.endMs
-                        ) {
-                            player.seekTo(selection.startMs)
+                        if (selection != null && editorState.trimMode == TrimMode.KEEP_SELECTION) {
+                            val resumeTarget = if (editorState.playheadMs >= selection.endMs - 50L || editorState.playheadMs < selection.startMs) {
+                                selection.startMs
+                            } else {
+                                editorState.playheadMs
+                            }
+                            player.setSeekParameters(SeekParameters.EXACT)
+                            player.seekTo(resumeTarget.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L)))
+                            editorViewModel.setPlayhead(resumeTarget)
                         }
                         player.play()
                     }
@@ -1022,18 +1049,30 @@ private fun VideoWorkspace(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                Text("Fine controls & timestamps", style = MaterialTheme.typography.titleSmall)
+                            Column(
+                                modifier = Modifier.weight(1f).padding(end = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Text(
+                                    "Fine controls & timestamps",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 Text(
                                     "${Timecode.formatCompact(selection.startMs)} → ${Timecode.formatCompact(selection.endMs)}",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Text(
                                 if (showFineControls) "Hide ▲" else "Show ▼",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = CutItLime
+                                color = CutItLime,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
 
@@ -1042,16 +1081,25 @@ private fun VideoWorkspace(
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                                 Row(
                                     Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Nudge step", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Text(
+                                        "Nudge step",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Row(
+                                        modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
                                         listOf(100L to "0.1s", 1_000L to "1s", 5_000L to "5s", 30_000L to "30s").forEach { (ms, label) ->
                                             FilterChip(
                                                 selected = editorState.nudgeStepMs == ms,
                                                 onClick = { editorViewModel.setNudgeStep(ms) },
-                                                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                                label = { Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) }
                                             )
                                         }
                                     }
@@ -1076,8 +1124,16 @@ private fun VideoWorkspace(
                                 BoundaryNudgeRow(
                                     label = "Preview",
                                     stepLabel = stepLabel,
-                                    minusEnabled = editorState.playheadMs > 0L,
-                                    plusEnabled = editorState.playheadMs < durationMs - 1L,
+                                    minusEnabled = if (editorState.trimMode == TrimMode.KEEP_SELECTION) {
+                                        editorState.playheadMs > selection.startMs
+                                    } else {
+                                        editorState.playheadMs > 0L
+                                    },
+                                    plusEnabled = if (editorState.trimMode == TrimMode.KEEP_SELECTION) {
+                                        editorState.playheadMs < selection.endMs
+                                    } else {
+                                        editorState.playheadMs < durationMs - 1L
+                                    },
                                     onMinus = { seekToPosition(editorState.playheadMs - editorState.nudgeStepMs) },
                                     onPlus = { seekToPosition(editorState.playheadMs + editorState.nudgeStepMs) }
                                 )

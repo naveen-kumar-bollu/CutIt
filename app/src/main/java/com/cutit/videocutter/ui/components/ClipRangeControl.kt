@@ -66,6 +66,7 @@ fun ClipRangeControl(
     val haptic = LocalHapticFeedback.current
     val currentSelection by rememberUpdatedState(selection)
     val currentPlayhead by rememberUpdatedState(playheadMs)
+    val currentTrimMode by rememberUpdatedState(trimMode)
     val currentWindowStart by rememberUpdatedState(windowStartMs)
     val currentWindowEnd by rememberUpdatedState(if (windowEndMs > windowStartMs) windowEndMs else durationMs)
     val currentZoom by rememberUpdatedState(zoomLevel)
@@ -165,7 +166,14 @@ fun ClipRangeControl(
                                 currentOnStartChange(snapped.coerceIn(0L, (currentSelection.endMs - 1L).coerceAtLeast(0L)))
                             }
                             1 -> currentOnEndChange(value.coerceIn((currentSelection.startMs + 1L).coerceAtMost(durationMs), durationMs))
-                            else -> currentOnSeek(value.coerceIn(0L, durationMs))
+                            else -> {
+                                val clamped = if (currentTrimMode == TrimMode.KEEP_SELECTION) {
+                                    value.coerceIn(currentSelection.startMs, currentSelection.endMs)
+                                } else {
+                                    value.coerceIn(0L, durationMs)
+                                }
+                                currentOnSeek(clamped)
+                            }
                         }
                     }
 
@@ -214,7 +222,12 @@ fun ClipRangeControl(
 
         val startX = xAt(selection.startMs).coerceIn(trackRect.left, trackRect.right)
         val endX = xAt(selection.endMs).coerceIn(trackRect.left, trackRect.right)
-        val playheadX = xAt(playheadMs.coerceIn(0L, durationMs))
+        val clampedPlayheadMs = if (trimMode == TrimMode.KEEP_SELECTION) {
+            playheadMs.coerceIn(selection.startMs, selection.endMs)
+        } else {
+            playheadMs.coerceIn(0L, durationMs)
+        }
+        val playheadX = xAt(clampedPlayheadMs)
 
         // 1. Track background & integrated filmstrip thumbnails.
         drawRoundRect(
@@ -324,9 +337,11 @@ fun ClipRangeControl(
             )
         }
 
-        // 5. Playhead marker.
+        // 5. Playhead marker (kept strictly inside IN..OUT in KEEP_SELECTION mode).
+        val minPlayheadX = if (trimMode == TrimMode.KEEP_SELECTION) startX else trackRect.left
+        val maxPlayheadX = if (trimMode == TrimMode.KEEP_SELECTION) endX else trackRect.right
         if (playheadX in (trackRect.left - 4f)..(trackRect.right + 4f)) {
-            val clampedX = playheadX.coerceIn(trackRect.left, trackRect.right)
+            val clampedX = playheadX.coerceIn(minPlayheadX, maxPlayheadX.coerceAtLeast(minPlayheadX))
             drawLine(
                 color = Color.White,
                 start = Offset(clampedX, 4.dp.toPx()),
