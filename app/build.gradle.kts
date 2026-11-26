@@ -17,6 +17,31 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val projectDebugKeystore = file("${rootDir}/debug.keystore")
+    if (projectDebugKeystore.exists()) {
+        signingConfigs {
+            create("debugConfig") {
+                storeFile = projectDebugKeystore
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            if (projectDebugKeystore.exists()) {
+                signingConfig = signingConfigs.getByName("debugConfig")
+            }
+        }
+        release {
+            optimization {
+                enable = true
+                packageScope = setOf("androidx.**", "kotlin.**", "kotlinx.**")
+            }
+        }
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11
         targetCompatibility = JavaVersion.VERSION_11
