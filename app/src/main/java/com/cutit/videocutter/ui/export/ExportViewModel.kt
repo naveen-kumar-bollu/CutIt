@@ -37,6 +37,7 @@ data class ExportUiState(
     val isInspecting: Boolean = false,
     val isExporting: Boolean = false,
     val analysis: MediaAnalysis? = null,
+    val keyframesMs: List<Long> = emptyList(),
     val selectedMode: ExportMode = ExportMode.FAST_STREAM_COPY,
     val selectedContainer: OutputContainer? = null,
     val selectedStreamIndexes: Set<Int> = emptySet(),
@@ -57,19 +58,22 @@ data class ExportUiState(
     val isAudioOnlySelected: Boolean
         get() = selectedContainer?.isAudioOnly == true
 
-    fun compatibleContainers(trimMode: TrimMode = TrimMode.KEEP_SELECTION): List<OutputContainer> {
+    /** Re-encoding is strictly opt-in (Precision mode or downscaling to 1080p/720p/480p). */
+    val requiresReencode: Boolean
+        get() = selectedMode == ExportMode.PRECISION ||
+            (!isAudioOnlySelected && resolutionPreset != ResolutionPreset.ORIGINAL)
+
+    fun compatibleContainers(): List<OutputContainer> {
         val allStreams = analysis?.streams.orEmpty()
         val selected = allStreams.filter { it.index in selectedStreamIndexes }
         val hasVideo = selected.any { it.type == MediaStreamType.VIDEO }
         val hasAudio = selected.any { it.type == MediaStreamType.AUDIO }
         val hasSubtitleOrOther = selected.any { it.type != MediaStreamType.VIDEO && it.type != MediaStreamType.AUDIO }
-        val requiresReencode = selectedMode == ExportMode.PRECISION ||
-            trimMode == TrimMode.REMOVE_SELECTION ||
-            resolutionPreset != ResolutionPreset.ORIGINAL
+        val reencoding = selectedMode == ExportMode.PRECISION || resolutionPreset != ResolutionPreset.ORIGINAL
 
         val containers = mutableListOf<OutputContainer>()
         if (hasVideo) {
-            if (requiresReencode) {
+            if (reencoding) {
                 if (!hasSubtitleOrOther) {
                     containers.addAll(listOf(OutputContainer.MP4, OutputContainer.MKV, OutputContainer.MOV))
                 }
@@ -81,17 +85,13 @@ data class ExportUiState(
                 )
             }
         }
-        // Audio-only M4A extraction is available whenever an audio track exists in the source.
         if (hasAudio && (!hasVideo || allStreams.any { it.type == MediaStreamType.AUDIO })) {
             val audioStreams = selected.filter { it.type == MediaStreamType.AUDIO }
-            val m4aAllowed = requiresReencode || audioStreams.all { it.isCopyCompatibleWith(OutputContainer.M4A) }
+            val m4aAllowed = reencoding || audioStreams.all { it.isCopyCompatibleWith(OutputContainer.M4A) }
             if (m4aAllowed) containers.add(OutputContainer.M4A)
         }
         return containers
     }
-
-    val compatibleContainers: List<OutputContainer>
-        get() = compatibleContainers(TrimMode.KEEP_SELECTION)
 }
 
 class ExportViewModel(
@@ -103,9 +103,9 @@ class ExportViewModel(
     val uiState: StateFlow<ExportUiState> = _uiState.asStateFlow()
     private var sourceUri: Uri? = null
     private var inspectJob: Job? = null
+    private var keyframeJob: Job? = null
     private val workObserverJobs = mutableMapOf<UUID, Job>()
     private var activeWorkId: UUID? = null
-    private var currentTrimMode: TrimMode = TrimMode.KEEP_SELECTION
 
     init {
         viewModelScope.launch {
@@ -116,28 +116,11 @@ class ExportViewModel(
         }
     }
 
-    fun syncTrimMode(trimMode: TrimMode) {
-        if (currentTrimMode == trimMode) return
-        currentTrimMode = trimMode
-        _uiState.update { current ->
-            val sanitizedStreams = if (trimMode == TrimMode.REMOVE_SELECTION) {
-                current.analysis?.streams.orEmpty()
-                    .filter { it.index in current.selectedStreamIndexes && (it.type == MediaStreamType.VIDEO || it.type == MediaStreamType.AUDIO) }
-                    .mapTo(mutableSetOf()) { it.index }
-            } else {
-                current.selectedStreamIndexes
-            }
-            val changed = current.copy(selectedStreamIndexes = sanitizedStreams)
-            val compatible = changed.compatibleContainers(trimMode)
-            if (changed.selectedContainer in compatible) changed
-            else changed.copy(selectedContainer = compatible.firstOrNull { !it.isAudioOnly } ?: compatible.firstOrNull())
-        }
-    }
-
     fun load(uri: Uri) {
         if (sourceUri == uri && _uiState.value.analysis != null) return
         sourceUri = uri
         inspectJob?.cancel()
+        keyframeJob?.cancel()
         activeWorkId = null
         _uiState.value = ExportUiState(isInspecting = true, history = historyRepository.items.value)
         inspectJob = viewModelScope.launch {
@@ -147,7 +130,7 @@ class ExportViewModel(
                     .mapTo(mutableSetOf()) { it.index }
                 val preliminary = ExportUiState(analysis = analysis, selectedStreamIndexes = selected)
                 val suggested = analysis.sourceContainer ?: suggestContainer(analysis.containerNames)
-                val containers = preliminary.compatibleContainers(currentTrimMode)
+                val containers = preliminary.compatibleContainers()
                 val chosen = suggested?.takeIf { it in containers }
                     ?: containers.firstOrNull { !it.isAudioOnly }
                     ?: containers.firstOrNull()
@@ -163,6 +146,13 @@ class ExportViewModel(
                             observeWork(restoredId)
                         }
                     }
+                // Probe keyframes asynchronously in the background without delaying UI readiness.
+                keyframeJob = viewModelScope.launch {
+                    val keyframes = engine.probeKeyframes(uri)
+                    if (sourceUri == uri && keyframes.isNotEmpty()) {
+                        _uiState.update { it.copy(keyframesMs = keyframes) }
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -176,15 +166,14 @@ class ExportViewModel(
 
     fun toggleStream(stream: MediaStream) {
         _uiState.update { current ->
-            val requiresReencode = current.selectedMode == ExportMode.PRECISION || currentTrimMode == TrimMode.REMOVE_SELECTION
-            if (requiresReencode && stream.type != MediaStreamType.VIDEO && stream.type != MediaStreamType.AUDIO) {
+            if (current.requiresReencode && stream.type != MediaStreamType.VIDEO && stream.type != MediaStreamType.AUDIO) {
                 return@update current
             }
             val selected = current.selectedStreamIndexes.toMutableSet().apply {
                 if (stream.index in this) remove(stream.index) else add(stream.index)
             }
             val changed = current.copy(selectedStreamIndexes = selected)
-            val compatible = changed.compatibleContainers(currentTrimMode)
+            val compatible = changed.compatibleContainers()
             if (changed.selectedContainer in compatible) changed
             else changed.copy(selectedContainer = compatible.firstOrNull())
         }
@@ -202,7 +191,7 @@ class ExportViewModel(
                 if (currentlyMuted) addAll(audioIndexes) else removeAll(audioIndexes)
             }
             val changed = current.copy(selectedStreamIndexes = updated)
-            val compatible = changed.compatibleContainers(currentTrimMode)
+            val compatible = changed.compatibleContainers()
             if (changed.selectedContainer in compatible) changed
             else changed.copy(selectedContainer = compatible.firstOrNull())
         }
@@ -219,7 +208,7 @@ class ExportViewModel(
             }
             val resolution = if (mode == ExportMode.FAST_STREAM_COPY) ResolutionPreset.ORIGINAL else current.resolutionPreset
             val changed = current.copy(selectedMode = mode, selectedStreamIndexes = selected, resolutionPreset = resolution)
-            val compatible = changed.compatibleContainers(currentTrimMode)
+            val compatible = changed.compatibleContainers()
             if (changed.selectedContainer in compatible) changed
             else changed.copy(selectedContainer = compatible.firstOrNull { !it.isAudioOnly } ?: compatible.firstOrNull())
         }
@@ -227,15 +216,13 @@ class ExportViewModel(
 
     fun selectContainer(container: OutputContainer) {
         _uiState.update { current ->
-            if (container !in current.compatibleContainers(currentTrimMode)) return@update current
+            if (container !in current.compatibleContainers()) return@update current
             val allStreams = current.analysis?.streams.orEmpty()
             val updatedStreams = if (container.isAudioOnly) {
-                // Audio-only container: keep only selected audio tracks (or all audio tracks if none selected).
                 val selectedAudio = allStreams.filter { it.type == MediaStreamType.AUDIO && it.index in current.selectedStreamIndexes }
                     .map { it.index }.toSet()
                 selectedAudio.ifEmpty { allStreams.filter { it.type == MediaStreamType.AUDIO }.map { it.index }.toSet() }
             } else {
-                // Switching back to a video container from M4A: ensure at least the primary video stream is selected.
                 val hasVideo = allStreams.any { it.type == MediaStreamType.VIDEO && it.index in current.selectedStreamIndexes }
                 if (hasVideo) current.selectedStreamIndexes
                 else current.selectedStreamIndexes + allStreams.filter { it.type == MediaStreamType.VIDEO }.take(1).map { it.index }
@@ -250,14 +237,14 @@ class ExportViewModel(
 
     fun setResolutionPreset(preset: ResolutionPreset) {
         _uiState.update { current ->
-            val mode = if (preset != ResolutionPreset.ORIGINAL) ExportMode.PRECISION else current.selectedMode
+            val mode = if (preset != ResolutionPreset.ORIGINAL) ExportMode.PRECISION else ExportMode.FAST_STREAM_COPY
             val selected = if (mode == ExportMode.PRECISION) {
                 current.analysis?.streams.orEmpty()
                     .filter { it.index in current.selectedStreamIndexes && (it.type == MediaStreamType.VIDEO || it.type == MediaStreamType.AUDIO) }
                     .mapTo(mutableSetOf()) { it.index }
             } else current.selectedStreamIndexes
             val changed = current.copy(selectedMode = mode, resolutionPreset = preset, selectedStreamIndexes = selected)
-            val compatible = changed.compatibleContainers(currentTrimMode)
+            val compatible = changed.compatibleContainers()
             if (changed.selectedContainer in compatible) changed
             else changed.copy(selectedContainer = compatible.firstOrNull { !it.isAudioOnly } ?: compatible.firstOrNull())
         }
@@ -290,7 +277,6 @@ class ExportViewModel(
         val state = _uiState.value
         val seconds = exportDurationMs / 1_000.0
         if (state.isAudioOnlySelected) {
-            // ~192 kbps audio + container overhead
             return (seconds * 24_000.0).toLong().coerceAtLeast(16_384L)
         }
         val sourceBps = metadata?.bitrateBitsPerSecond?.takeIf { it > 0L }
@@ -415,7 +401,6 @@ class ExportViewModel(
                     return@collect
                 }
                 val percent = info.progress.getInt(ExportWorker.KEY_PROGRESS, _uiState.value.progress.times(100).toInt())
-                // Only mutate the currently displayed video's export state if this job belongs to it.
                 if (id == activeWorkId) {
                     when (info.state) {
                         WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED, WorkInfo.State.RUNNING -> _uiState.update {
@@ -440,7 +425,6 @@ class ExportViewModel(
                         }
                     }
                 }
-                // Update history for terminal states if the worker wasn't able to record it (e.g. cancelled while queued).
                 if (info.state.isFinished) {
                     historyRepository.items.value.firstOrNull { it.workId == id.toString() }?.let { item ->
                         if (item.isActive) {
@@ -470,7 +454,7 @@ class ExportViewModel(
 }
 
 private val ExportMode.displayName: String
-    get() = if (this == ExportMode.FAST_STREAM_COPY) "fast stream-copy" else "precision"
+    get() = if (this == ExportMode.FAST_STREAM_COPY) "lossless stream-copy" else "precision"
 
 private const val EXPORT_WORK_TAG = "cutit_export"
 

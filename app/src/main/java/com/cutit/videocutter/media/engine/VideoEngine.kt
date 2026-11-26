@@ -8,5 +8,6 @@ import kotlinx.coroutines.flow.Flow
 
 interface VideoEngine {
     suspend fun inspect(sourceUri: Uri): MediaAnalysis
+    suspend fun probeKeyframes(sourceUri: Uri, maxCount: Int = 250): List<Long> = emptyList()
     fun export(request: ExportRequest): Flow<ExportEvent>
 }

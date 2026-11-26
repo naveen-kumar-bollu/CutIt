@@ -22,6 +22,7 @@ data class EditorUiState(
     val zoomLevel: Float = 1f,
     val windowStartMs: Long = 0L,
     val windowEndMs: Long = 0L,
+    val canUndo: Boolean = false,
     val startError: String? = null,
     val endError: String? = null
 ) {
@@ -41,8 +42,10 @@ data class EditorUiState(
 class EditorViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(EditorUiState())
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
+    private val undoStack = ArrayDeque<TrimSelection>()
 
     fun resetForMedia() {
+        undoStack.clear()
         _uiState.value = EditorUiState()
     }
 
@@ -50,14 +53,42 @@ class EditorViewModel : ViewModel() {
         if (durationMs <= 0L) return
         _uiState.update { current ->
             if (current.durationMs == durationMs) current
-            else current.copy(
-                durationMs = durationMs,
-                playheadMs = 0L,
-                // Select full duration by default instead of silently truncating long videos.
-                selection = TrimSelection(0L, durationMs),
-                zoomLevel = 1f,
-                windowStartMs = 0L,
-                windowEndMs = durationMs,
+            else {
+                undoStack.clear()
+                current.copy(
+                    durationMs = durationMs,
+                    playheadMs = 0L,
+                    selection = TrimSelection(0L, durationMs),
+                    zoomLevel = 1f,
+                    windowStartMs = 0L,
+                    windowEndMs = durationMs,
+                    canUndo = false,
+                    startError = null,
+                    endError = null
+                )
+            }
+        }
+    }
+
+    /** Records the current selection once before a continuous drag or discrete edit. */
+    fun recordUndoSnapshot() {
+        val current = _uiState.value.selection ?: return
+        if (undoStack.lastOrNull() == current) return
+        undoStack.addLast(current)
+        while (undoStack.size > MAX_UNDO_STEPS) undoStack.removeFirst()
+        _uiState.update { it.copy(canUndo = undoStack.isNotEmpty()) }
+    }
+
+    fun undo() {
+        val previous = undoStack.removeLastOrNull() ?: return
+        _uiState.update { current ->
+            val maxDur = current.durationMs
+            if (maxDur <= 0L) return@update current.copy(canUndo = undoStack.isNotEmpty())
+            val start = previous.startMs.coerceIn(0L, (maxDur - 1L).coerceAtLeast(0L))
+            val end = previous.endMs.coerceIn((start + 1L).coerceAtMost(maxDur), maxDur)
+            current.copy(
+                selection = TrimSelection(start, end),
+                canUndo = undoStack.isNotEmpty(),
                 startError = null,
                 endError = null
             )
@@ -65,10 +96,12 @@ class EditorViewModel : ViewModel() {
     }
 
     fun resetSelection() {
+        recordUndoSnapshot()
         _uiState.update { current ->
             if (current.durationMs <= 0L) current
             else current.copy(
                 selection = TrimSelection(0L, current.durationMs),
+                canUndo = undoStack.isNotEmpty(),
                 startError = null,
                 endError = null
             )
@@ -79,8 +112,6 @@ class EditorViewModel : ViewModel() {
         _uiState.update { current ->
             if (current.trimMode == mode) current
             else {
-                // When switching to Remove Middle while the whole video is selected,
-                // preset a sensible middle 20% slice so the user immediately sees what will be removed.
                 val updatedSelection = if (
                     mode == TrimMode.REMOVE_SELECTION &&
                     current.durationMs >= 4_000L &&
@@ -88,13 +119,20 @@ class EditorViewModel : ViewModel() {
                     current.selection.startMs == 0L &&
                     current.selection.endMs == current.durationMs
                 ) {
+                    recordUndoSnapshot()
                     val start = (current.durationMs * 0.35).roundToLong()
                     val end = (current.durationMs * 0.65).roundToLong().coerceAtLeast(start + 1L)
                     TrimSelection(start, end)
                 } else {
                     current.selection
                 }
-                current.copy(trimMode = mode, selection = updatedSelection, startError = null, endError = null)
+                current.copy(
+                    trimMode = mode,
+                    selection = updatedSelection,
+                    canUndo = undoStack.isNotEmpty(),
+                    startError = null,
+                    endError = null
+                )
             }
         }
     }
@@ -167,8 +205,15 @@ class EditorViewModel : ViewModel() {
         _uiState.update { current -> current.copy(playheadMs = positionMs.coerceIn(0L, current.durationMs)) }
     }
 
-    fun setStart(startMs: Long) = updateSelection(startMs = startMs)
-    fun setEnd(endMs: Long) = updateSelection(endMs = endMs)
+    fun setStart(startMs: Long, recordUndo: Boolean = false) {
+        if (recordUndo) recordUndoSnapshot()
+        updateSelection(startMs = startMs)
+    }
+
+    fun setEnd(endMs: Long, recordUndo: Boolean = false) {
+        if (recordUndo) recordUndoSnapshot()
+        updateSelection(endMs = endMs)
+    }
 
     private fun updateSelection(startMs: Long? = null, endMs: Long? = null) {
         _uiState.update { current ->
@@ -192,7 +237,7 @@ class EditorViewModel : ViewModel() {
             _uiState.update { it.copy(startError = "Enter a valid time before OUT (e.g. 00:15 or 00:00:15.500)") }
             return false
         }
-        setStart(parsed.coerceAtMost(state.durationMs))
+        setStart(parsed.coerceAtMost(state.durationMs), recordUndo = true)
         return _uiState.value.startError == null
     }
 
@@ -203,11 +248,12 @@ class EditorViewModel : ViewModel() {
             _uiState.update { it.copy(endError = "Enter a valid time after IN and within the video") }
             return false
         }
-        setEnd(parsed)
+        setEnd(parsed, recordUndo = true)
         return _uiState.value.endError == null
     }
 
     companion object {
         private const val MAX_ZOOM = 16f
+        private const val MAX_UNDO_STEPS = 25
     }
 }

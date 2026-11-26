@@ -3,8 +3,10 @@ package com.cutit.videocutter.ui.home
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
+import android.view.TextureView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -34,6 +36,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -54,8 +57,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -69,9 +75,9 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
-import androidx.media3.ui.PlayerView
 import androidx.work.WorkManager
 import com.cutit.videocutter.R
+import com.cutit.videocutter.data.media.MediaStoreOutputHelper
 import com.cutit.videocutter.data.repository.DefaultVideoMetadataRepository
 import com.cutit.videocutter.data.repository.ExportHistoryItem
 import com.cutit.videocutter.data.repository.ExportHistoryRepository
@@ -106,6 +112,7 @@ fun HomeScreen(
     val context = LocalContext.current
     var videoUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var pendingOutputContainer by remember { mutableStateOf<OutputContainer?>(null) }
+    var pendingUseDirectSave by remember { mutableStateOf(false) }
     var pendingOutputName by remember { mutableStateOf<String?>(null) }
     var hasAskedNotificationPermission by rememberSaveable { mutableStateOf(false) }
 
@@ -129,10 +136,6 @@ fun HomeScreen(
             videoUri = incomingVideoUri
             onIncomingVideoConsumed()
         }
-    }
-
-    LaunchedEffect(editorState.trimMode) {
-        exportViewModel.syncTrimMode(editorState.trimMode)
     }
 
     LaunchedEffect(videoUri) {
@@ -204,19 +207,50 @@ fun HomeScreen(
         }
     }
 
-    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        pendingOutputContainer?.let { container -> launchOutputPicker(container) }
-        pendingOutputContainer = null
+    val launchDirectSave: (OutputContainer) -> Unit = { container ->
+        val selection = editorState.selection
+        if (selection != null) {
+            val filename = exportViewModel.suggestOutputFilename(
+                sourceDisplayName = metadataState.metadata?.displayName,
+                selection = selection,
+                trimMode = editorState.trimMode,
+                container = container
+            )
+            val directUri = MediaStoreOutputHelper.createOutputUri(context, filename, container)
+            if (directUri != null) {
+                exportViewModel.startExport(
+                    selection = selection,
+                    outputUri = directUri,
+                    trimMode = editorState.trimMode,
+                    exportDurationMs = editorState.exportedDurationMs,
+                    outputDisplayName = filename
+                )
+            } else {
+                // Gracefully fall back to SAF file picker if MediaStore insert fails.
+                launchOutputPicker(container)
+            }
+        }
     }
 
-    val chooseOutput: (OutputContainer) -> Unit = { container ->
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        pendingOutputContainer?.let { container ->
+            if (pendingUseDirectSave) launchDirectSave(container) else launchOutputPicker(container)
+        }
+        pendingOutputContainer = null
+        pendingUseDirectSave = false
+    }
+
+    fun requestExport(container: OutputContainer, directSave: Boolean) {
         if (Build.VERSION.SDK_INT >= 33 &&
             !hasAskedNotificationPermission &&
             context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
             hasAskedNotificationPermission = true
             pendingOutputContainer = container
+            pendingUseDirectSave = directSave
             notificationPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        } else if (directSave) {
+            launchDirectSave(container)
         } else {
             launchOutputPicker(container)
         }
@@ -231,7 +265,6 @@ fun HomeScreen(
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            // Compact Top Bar
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -271,7 +304,6 @@ fun HomeScreen(
             }
 
             if (videoUri != null) {
-                // VideoWorkspace keeps the player pinned at the top while controls scroll beneath it.
                 VideoWorkspace(
                     videoUri = videoUri!!,
                     editorState = editorState,
@@ -279,7 +311,8 @@ fun HomeScreen(
                     editorViewModel = editorViewModel,
                     exportState = exportState,
                     exportViewModel = exportViewModel,
-                    onChooseOutput = chooseOutput,
+                    onQuickExport = { container -> requestExport(container, directSave = true) },
+                    onChooseOutput = { container -> requestExport(container, directSave = false) },
                     onOpenExport = { item -> openExportedMedia(context, item) },
                     onShareExport = { item -> shareExportedMedia(context, item) },
                     modifier = Modifier.weight(1f)
@@ -462,7 +495,7 @@ private fun EmptyPreview(onClick: () -> Unit) {
             Column(Modifier.align(Alignment.BottomStart), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text("Make the cut\nthat matters.", style = MaterialTheme.typography.displaySmall)
                 Text(
-                    "Fast, frame-aware video trimming.\nYour source never leaves this device.",
+                    "Fast, lossless video trimming.\nYour source never leaves this device.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyLarge
                 )
@@ -487,16 +520,19 @@ private fun VideoWorkspace(
     editorViewModel: EditorViewModel,
     exportState: ExportUiState,
     exportViewModel: ExportViewModel,
+    onQuickExport: (OutputContainer) -> Unit,
     onChooseOutput: (OutputContainer) -> Unit,
     onOpenExport: (ExportHistoryItem) -> Unit,
     onShareExport: (ExportHistoryItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var durationMs by remember(videoUri) { mutableLongStateOf(0L) }
-    var playbackState by remember(videoUri) { mutableStateOf("Loading video…") }
+    var playbackState by remember(videoUri) { mutableStateOf("Loading…") }
     var isPlaying by remember(videoUri) { mutableStateOf(false) }
     var isExpandedPreview by rememberSaveable { mutableStateOf(false) }
+    var showFineControls by rememberSaveable { mutableStateOf(false) }
 
     val player = remember(videoUri) {
         ExoPlayer.Builder(context).build().apply {
@@ -508,7 +544,7 @@ private fun VideoWorkspace(
 
                 override fun onPlaybackStateChanged(state: Int) {
                     playbackState = when (state) {
-                        Player.STATE_BUFFERING -> "Loading video…"
+                        Player.STATE_BUFFERING -> "Loading…"
                         Player.STATE_READY -> "Ready"
                         Player.STATE_ENDED -> "Ended"
                         else -> "Preparing…"
@@ -528,7 +564,6 @@ private fun VideoWorkspace(
     }
     DisposableEffect(player) { onDispose { player.release() } }
 
-    // Sync playback speed and preview mute state into ExoPlayer.
     LaunchedEffect(player, editorState.playbackSpeed) {
         player.playbackParameters = PlaybackParameters(editorState.playbackSpeed)
     }
@@ -536,7 +571,6 @@ private fun VideoWorkspace(
         player.volume = if (editorState.isMutedPreview) 0f else 1f
     }
 
-    // Smoothly preview the new IN boundary when the user moves IN.
     LaunchedEffect(player, editorState.selection?.startMs, durationMs) {
         val startMs = editorState.selection?.startMs ?: return@LaunchedEffect
         if (durationMs <= 0L) return@LaunchedEffect
@@ -547,7 +581,6 @@ private fun VideoWorkspace(
         if (resumePlayback) player.play()
     }
 
-    // Keep playhead synced, handle looping, and skip over the cut-out section in REMOVE_SELECTION mode.
     LaunchedEffect(player, editorState.selection?.startMs, editorState.selection?.endMs, editorState.trimMode, editorState.isLooping, durationMs) {
         val selectedRange = editorState.selection
         val mode = editorState.trimMode
@@ -570,7 +603,6 @@ private fun VideoWorkspace(
                         editorViewModel.setPlayhead(position)
                     }
                 } else {
-                    // REMOVE_SELECTION: skip right over [startMs, endMs] during playback!
                     if (position in selectedRange.startMs until selectedRange.endMs) {
                         if (selectedRange.endMs < durationMs) {
                             player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
@@ -617,7 +649,6 @@ private fun VideoWorkspace(
             } else null
         } ?: 30f
         val frameDurationMs = (1_000f / frameRate).roundToLong().coerceAtLeast(1L)
-        // Allow stepping frames anywhere in the video so users can locate new IN/OUT boundaries accurately.
         val target = (player.currentPosition + direction * frameDurationMs).coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L))
         seekToPosition(target, exact = true)
     }
@@ -629,7 +660,7 @@ private fun VideoWorkspace(
             val resumePlayback = player.isPlaying
             player.pause()
             player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
-            editorViewModel.setStart(newStart)
+            editorViewModel.setStart(newStart, recordUndo = true)
             player.seekTo(newStart)
             if (resumePlayback) player.play()
         }
@@ -639,7 +670,7 @@ private fun VideoWorkspace(
         val range = selection ?: return
         val newEnd = (range.endMs + deltaMs).coerceIn((range.startMs + 1L).coerceAtMost(durationMs), durationMs)
         if (newEnd != range.endMs) {
-            editorViewModel.setEnd(newEnd)
+            editorViewModel.setEnd(newEnd, recordUndo = true)
             player.pause()
             player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
             player.seekTo((newEnd - 1L).coerceAtLeast(0L))
@@ -651,7 +682,8 @@ private fun VideoWorkspace(
         val range = selection ?: return
         val pos = editorState.playheadMs.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L))
         if (pos < range.endMs) {
-            editorViewModel.setStart(pos)
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            editorViewModel.setStart(pos, recordUndo = true)
             player.pause()
         }
     }
@@ -660,7 +692,8 @@ private fun VideoWorkspace(
         val range = selection ?: return
         val pos = editorState.playheadMs.coerceIn(0L, durationMs)
         if (pos > range.startMs) {
-            editorViewModel.setEnd(pos)
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            editorViewModel.setEnd(pos, recordUndo = true)
             player.pause()
         }
     }
@@ -671,7 +704,6 @@ private fun VideoWorkspace(
         val target = if (editorState.trimMode == TrimMode.KEEP_SELECTION) {
             (range.endMs - 2_000L).coerceAtLeast(range.startMs)
         } else {
-            // Jump 2 seconds before the cut-out so the user previews the splice jump!
             (range.startMs - 2_000L).coerceAtLeast(0L)
         }
         player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
@@ -680,52 +712,65 @@ private fun VideoWorkspace(
         player.play()
     }
 
-    // Compute adaptive preview aspect ratio so vertical 9:16 videos aren't tiny inside a 16:9 box.
     val meta = metadataState.metadata
+    val userRotation = exportState.rotationDegrees.mod(360)
     val videoAspect = remember(meta?.displayWidth, meta?.displayHeight) {
         val w = meta?.displayWidth?.toFloat()
         val h = meta?.displayHeight?.toFloat()
-        if (w != null && h != null && w > 0f && h > 0f) (w / h).coerceIn(0.62f, 2.2f) else 16f / 9f
+        if (w != null && h != null && w > 0f && h > 0f) (w / h).coerceIn(0.56f, 2.2f) else 16f / 9f
     }
-    val maxPreviewHeight = if (isExpandedPreview) 400.dp else 230.dp
+    val rotatedContainerAspect = if (userRotation == 90 || userRotation == 270) (1f / videoAspect).coerceIn(0.56f, 2.2f) else videoAspect
+    val maxPreviewHeight = if (isExpandedPreview) 390.dp else 224.dp
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        // 1. PINNED VIDEO PREVIEW (stays visible while scrolling controls below!)
+        // 1. PINNED VIDEO PREVIEW with live TextureView rotation support
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 160.dp, max = maxPreviewHeight)
-                .aspectRatio(videoAspect, matchHeightConstraintsFirst = videoAspect < 1.1f)
+                .heightIn(min = 156.dp, max = maxPreviewHeight)
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color.Black),
             contentAlignment = Alignment.Center
         ) {
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { viewContext ->
-                    PlayerView(viewContext).apply {
-                        this.player = player
-                        useController = false
-                        setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
-                    }
-                },
-                update = { it.player = player }
-            )
-            // Status badge
+            Box(
+                modifier = Modifier
+                    .aspectRatio(rotatedContainerAspect, matchHeightConstraintsFirst = true)
+                    .fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                val fitScale = if (userRotation == 90 || userRotation == 270) {
+                    minOf(videoAspect, 1f / videoAspect)
+                } else 1f
+                AndroidView(
+                    modifier = Modifier
+                        .aspectRatio(videoAspect)
+                        .graphicsLayer {
+                            rotationZ = userRotation.toFloat()
+                            scaleX = fitScale
+                            scaleY = fitScale
+                        },
+                    factory = { viewContext ->
+                        TextureView(viewContext).also { tv -> player.setVideoTextureView(tv) }
+                    },
+                    update = { tv -> player.setVideoTextureView(tv) },
+                    onRelease = { tv -> player.clearVideoTextureView(tv) }
+                )
+            }
+            // Playhead timecode pill
             Surface(
                 Modifier.align(Alignment.TopStart).padding(10.dp),
                 shape = CircleShape,
                 color = Color.Black.copy(alpha = 0.68f),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
             ) {
+                val rotTag = if (userRotation != 0) "  ·  ↻$userRotation°" else ""
                 Text(
-                    "${Timecode.formatCompact(editorState.playheadMs)} / ${Timecode.formatCompact(durationMs)}",
+                    "${Timecode.formatCompact(editorState.playheadMs)} / ${Timecode.formatCompact(durationMs)}$rotTag",
                     Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     style = MaterialTheme.typography.labelMedium,
                     color = CutItLime
                 )
             }
-            // Expand / Collapse preview height toggle
             Surface(
                 Modifier
                     .align(Alignment.TopEnd)
@@ -745,7 +790,7 @@ private fun VideoWorkspace(
             }
         }
 
-        // 2. COMPACT TRANSPORT BAR (always pinned right under preview)
+        // 2. COMPACT TRANSPORT BAR
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -820,23 +865,23 @@ private fun VideoWorkspace(
             }
         }
 
-        // 3. SCROLLABLE CONTROLS AREA (timeline, nudges, timecodes, thumbnails, export, history)
+        // 3. CLEAN SCROLLABLE WORKSPACE
         Column(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             SourceMetadata(metadataState, playbackState)
 
             if (selection != null && durationMs > 0L) {
-                // Keep vs Cut Out Middle switcher + Reset
+                // Mode toggle + Undo + Reset
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
                             selected = editorState.trimMode == TrimMode.KEEP_SELECTION,
                             onClick = { editorViewModel.setTrimMode(TrimMode.KEEP_SELECTION) },
@@ -848,13 +893,24 @@ private fun VideoWorkspace(
                             label = { Text("Cut out middle") }
                         )
                     }
-                    TextButton(
-                        onClick = editorViewModel::resetSelection,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                    ) { Text("Reset", color = CutItLime) }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (editorState.canUndo) {
+                            TextButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    editorViewModel.undo()
+                                },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                            ) { Text("Undo", color = MaterialTheme.colorScheme.onSurface) }
+                        }
+                        TextButton(
+                            onClick = editorViewModel::resetSelection,
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                        ) { Text("Reset", color = CutItLime) }
+                    }
                 }
 
-                // Timeline Zoom Controls
+                // Output duration + Timeline Zoom
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -864,7 +920,7 @@ private fun VideoWorkspace(
                         if (editorState.trimMode == TrimMode.KEEP_SELECTION) {
                             "Keep ${Timecode.formatCompact(editorState.exportedDurationMs)}"
                         } else {
-                            "Remove ${Timecode.formatCompact(selection.durationMs)} · Output ${Timecode.formatCompact(editorState.exportedDurationMs)}"
+                            "Remove ${Timecode.formatCompact(selection.durationMs)} · Keep ${Timecode.formatCompact(editorState.exportedDurationMs)}"
                         },
                         style = MaterialTheme.typography.labelMedium,
                         color = CutItLime
@@ -874,19 +930,19 @@ private fun VideoWorkspace(
                             OutlinedButton(
                                 onClick = { editorViewModel.panWindow(-((editorState.effectiveWindowEndMs - editorState.windowStartMs) / 3L)) },
                                 shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) { Text("‹", style = MaterialTheme.typography.labelLarge) }
                             OutlinedButton(
                                 onClick = { editorViewModel.panWindow((editorState.effectiveWindowEndMs - editorState.windowStartMs) / 3L) },
                                 shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) { Text("›", style = MaterialTheme.typography.labelLarge) }
                         }
                         OutlinedButton(
                             onClick = editorViewModel::zoomOut,
                             enabled = editorState.zoomLevel > 1.01f,
                             shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                         ) { Text("−", style = MaterialTheme.typography.labelLarge) }
                         Text(
                             String.format(Locale.ROOT, "%.0fx", editorState.zoomLevel),
@@ -897,12 +953,12 @@ private fun VideoWorkspace(
                             onClick = editorViewModel::zoomIn,
                             enabled = editorState.zoomLevel < 16f,
                             shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                         ) { Text("+", style = MaterialTheme.typography.labelLarge) }
                     }
                 }
 
-                // Upgraded Filmstrip + Pinch-Zoom Timeline
+                // Filmstrip Timeline with Keyframe Ticks & Haptic Snap
                 ClipRangeControl(
                     durationMs = durationMs,
                     selection = selection,
@@ -912,13 +968,16 @@ private fun VideoWorkspace(
                     windowEndMs = editorState.effectiveWindowEndMs,
                     zoomLevel = editorState.zoomLevel,
                     thumbnails = metadataState.thumbnails,
-                    onStartChange = editorViewModel::setStart,
-                    onEndChange = editorViewModel::setEnd,
+                    keyframesMs = exportState.keyframesMs,
+                    snapToKeyframes = !exportState.requiresReencode,
+                    onDragStart = editorViewModel::recordUndoSnapshot,
+                    onStartChange = { ms -> editorViewModel.setStart(ms, recordUndo = false) },
+                    onEndChange = { ms -> editorViewModel.setEnd(ms, recordUndo = false) },
                     onSeek = { target -> seekToPosition(target, exact = false) },
                     onZoomChange = editorViewModel::setZoomWindow
                 )
 
-                // Symmetric Set IN / Set OUT buttons at current preview position
+                // Primary Cut Actions: Set IN / Set OUT + Frame Step
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = { setInToPreviewPosition() },
@@ -934,90 +993,119 @@ private fun VideoWorkspace(
                     ) { Text(if (editorState.trimMode == TrimMode.KEEP_SELECTION) "Set OUT here" else "Set cut end") }
                 }
 
-                // Frame stepping (works anywhere in the video!)
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = { stepFrame(-1) },
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f)
                     ) { Text("‹ Prev frame", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
                     OutlinedButton(
                         onClick = { stepFrame(1) },
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 9.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f)
                     ) { Text("Next frame ›", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
                 }
 
-                // Configurable Nudge Step Chips + Boundary Nudges
+                // Clean Collapsible Fine Controls (Nudges + Exact Timestamps + Tappable Frames)
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                 ) {
-                    Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
-                            Modifier.fillMaxWidth(),
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { showFineControls = !showFineControls }
+                                .padding(vertical = 2.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Fine nudge", style = MaterialTheme.typography.titleSmall)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(100L to "0.1s", 1_000L to "1s", 5_000L to "5s", 30_000L to "30s").forEach { (ms, label) ->
-                                    FilterChip(
-                                        selected = editorState.nudgeStepMs == ms,
-                                        onClick = { editorViewModel.setNudgeStep(ms) },
-                                        label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                            Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text("Fine controls & timestamps", style = MaterialTheme.typography.titleSmall)
+                                Text(
+                                    "${Timecode.formatCompact(selection.startMs)} → ${Timecode.formatCompact(selection.endMs)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                if (showFineControls) "Hide ▲" else "Show ▼",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = CutItLime
+                            )
+                        }
+
+                        AnimatedVisibility(visible = showFineControls) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Nudge step", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        listOf(100L to "0.1s", 1_000L to "1s", 5_000L to "5s", 30_000L to "30s").forEach { (ms, label) ->
+                                            FilterChip(
+                                                selected = editorState.nudgeStepMs == ms,
+                                                onClick = { editorViewModel.setNudgeStep(ms) },
+                                                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                                            )
+                                        }
+                                    }
+                                }
+                                val stepLabel = formatStepLabel(editorState.nudgeStepMs)
+                                BoundaryNudgeRow(
+                                    label = if (editorState.trimMode == TrimMode.KEEP_SELECTION) "IN" else "Cut start",
+                                    stepLabel = stepLabel,
+                                    minusEnabled = selection.startMs > 0L,
+                                    plusEnabled = selection.startMs < selection.endMs - 1L,
+                                    onMinus = { adjustStartBoundary(-editorState.nudgeStepMs) },
+                                    onPlus = { adjustStartBoundary(editorState.nudgeStepMs) }
+                                )
+                                BoundaryNudgeRow(
+                                    label = if (editorState.trimMode == TrimMode.KEEP_SELECTION) "OUT" else "Cut end",
+                                    stepLabel = stepLabel,
+                                    minusEnabled = selection.endMs > selection.startMs + 1L,
+                                    plusEnabled = selection.endMs < durationMs,
+                                    onMinus = { adjustEndBoundary(-editorState.nudgeStepMs) },
+                                    onPlus = { adjustEndBoundary(editorState.nudgeStepMs) }
+                                )
+                                BoundaryNudgeRow(
+                                    label = "Preview",
+                                    stepLabel = stepLabel,
+                                    minusEnabled = editorState.playheadMs > 0L,
+                                    plusEnabled = editorState.playheadMs < durationMs - 1L,
+                                    onMinus = { seekToPosition(editorState.playheadMs - editorState.nudgeStepMs) },
+                                    onPlus = { seekToPosition(editorState.playheadMs + editorState.nudgeStepMs) }
+                                )
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                TrimEditor(
+                                    selection = selection,
+                                    trimMode = editorState.trimMode,
+                                    exportedDurationMs = editorState.exportedDurationMs,
+                                    startError = editorState.startError,
+                                    endError = editorState.endError,
+                                    onCommitStart = editorViewModel::commitStartTimecode,
+                                    onCommitEnd = editorViewModel::commitEndTimecode
+                                )
+
+                                if (metadataState.thumbnails.isNotEmpty()) {
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    ThumbnailStrip(
+                                        state = metadataState,
+                                        onThumbnailTap = { timestampMs -> seekToPosition(timestampMs, exact = false) }
                                     )
                                 }
                             }
                         }
-                        val stepLabel = formatStepLabel(editorState.nudgeStepMs)
-                        BoundaryNudgeRow(
-                            label = if (editorState.trimMode == TrimMode.KEEP_SELECTION) "IN" else "Cut start",
-                            stepLabel = stepLabel,
-                            minusEnabled = selection.startMs > 0L,
-                            plusEnabled = selection.startMs < selection.endMs - 1L,
-                            onMinus = { adjustStartBoundary(-editorState.nudgeStepMs) },
-                            onPlus = { adjustStartBoundary(editorState.nudgeStepMs) }
-                        )
-                        BoundaryNudgeRow(
-                            label = if (editorState.trimMode == TrimMode.KEEP_SELECTION) "OUT" else "Cut end",
-                            stepLabel = stepLabel,
-                            minusEnabled = selection.endMs > selection.startMs + 1L,
-                            plusEnabled = selection.endMs < durationMs,
-                            onMinus = { adjustEndBoundary(-editorState.nudgeStepMs) },
-                            onPlus = { adjustEndBoundary(editorState.nudgeStepMs) }
-                        )
-                        BoundaryNudgeRow(
-                            label = "Preview",
-                            stepLabel = stepLabel,
-                            minusEnabled = editorState.playheadMs > 0L,
-                            plusEnabled = editorState.playheadMs < durationMs - 1L,
-                            onMinus = { seekToPosition(editorState.playheadMs - editorState.nudgeStepMs) },
-                            onPlus = { seekToPosition(editorState.playheadMs + editorState.nudgeStepMs) }
-                        )
                     }
                 }
 
-                // Exact Timestamps Editor
-                TrimEditor(
-                    selection = selection,
-                    trimMode = editorState.trimMode,
-                    exportedDurationMs = editorState.exportedDurationMs,
-                    startError = editorState.startError,
-                    endError = editorState.endError,
-                    onCommitStart = editorViewModel::commitStartTimecode,
-                    onCommitEnd = editorViewModel::commitEndTimecode
-                )
-
-                // Interactive Tappable Thumbnail Strip
-                ThumbnailStrip(
-                    state = metadataState,
-                    onThumbnailTap = { timestampMs -> seekToPosition(timestampMs, exact = false) }
-                )
-
-                // Export Panel
+                // Clean Export Panel (Fast Copy default + one-tap Save to Movies/CutIt + collapsible More options)
                 ExportPanel(
                     state = exportState,
                     selection = selection,
@@ -1025,6 +1113,7 @@ private fun VideoWorkspace(
                     exportedDurationMs = editorState.exportedDurationMs,
                     metadata = metadataState.metadata,
                     viewModel = exportViewModel,
+                    onQuickExport = onQuickExport,
                     onChooseOutput = onChooseOutput
                 )
             }
@@ -1133,41 +1222,35 @@ private fun ThumbnailStrip(
     state: VideoMetadataUiState,
     onThumbnailTap: (Long) -> Unit
 ) {
-    when {
-        state.isLoadingThumbnails && state.thumbnails.isEmpty() ->
-            Text("Generating timeline thumbnails…", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        state.thumbnails.isNotEmpty() -> Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                "Tap a frame to jump preview",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            Row(
-                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                state.thumbnails.forEach { thumbnail ->
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable { onThumbnailTap(thumbnail.positionMs) }
-                            .padding(2.dp)
-                    ) {
-                        Image(
-                            bitmap = thumbnail.bitmap.asImageBitmap(),
-                            contentDescription = "Jump to ${Timecode.formatCompact(thumbnail.positionMs)}",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(width = 88.dp, height = 52.dp).clip(RoundedCornerShape(6.dp))
-                        )
-                        Text(Timecode.formatCompact(thumbnail.positionMs), style = MaterialTheme.typography.labelSmall)
-                    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            "Tap a frame to jump preview",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            state.thumbnails.forEach { thumbnail ->
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { onThumbnailTap(thumbnail.positionMs) }
+                        .padding(2.dp)
+                ) {
+                    Image(
+                        bitmap = thumbnail.bitmap.asImageBitmap(),
+                        contentDescription = "Jump to ${Timecode.formatCompact(thumbnail.positionMs)}",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(width = 84.dp, height = 48.dp).clip(RoundedCornerShape(6.dp))
+                    )
+                    Text(Timecode.formatCompact(thumbnail.positionMs), style = MaterialTheme.typography.labelSmall)
                 }
             }
         }
-        state.metadata != null ->
-            Text("Timeline thumbnails are unavailable for this video.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
 

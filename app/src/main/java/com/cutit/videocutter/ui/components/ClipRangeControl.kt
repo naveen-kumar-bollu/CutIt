@@ -23,7 +23,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -38,8 +40,9 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
- * Interactive timeline control with integrated filmstrip thumbnails, distinct IN/OUT grab handles,
- * Keep vs Cut-Out-Middle visualization, and pinch-to-zoom window support.
+ * Interactive timeline control with integrated filmstrip thumbnails, subtle keyframe markers
+ * with gentle haptic snapping for lossless stream copy, Keep vs Cut-Out-Middle shading,
+ * and pinch-to-zoom window support.
  */
 @Composable
 fun ClipRangeControl(
@@ -51,17 +54,24 @@ fun ClipRangeControl(
     windowEndMs: Long = durationMs,
     zoomLevel: Float = 1f,
     thumbnails: List<VideoThumbnail> = emptyList(),
+    keyframesMs: List<Long> = emptyList(),
+    snapToKeyframes: Boolean = false,
+    onDragStart: () -> Unit = {},
     onStartChange: (Long) -> Unit,
     onEndChange: (Long) -> Unit,
     onSeek: (Long) -> Unit,
     onZoomChange: (Float, Long) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
+    val haptic = LocalHapticFeedback.current
     val currentSelection by rememberUpdatedState(selection)
     val currentPlayhead by rememberUpdatedState(playheadMs)
     val currentWindowStart by rememberUpdatedState(windowStartMs)
     val currentWindowEnd by rememberUpdatedState(if (windowEndMs > windowStartMs) windowEndMs else durationMs)
     val currentZoom by rememberUpdatedState(zoomLevel)
+    val currentKeyframes by rememberUpdatedState(keyframesMs)
+    val currentSnap by rememberUpdatedState(snapToKeyframes)
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
     val currentOnStartChange by rememberUpdatedState(onStartChange)
     val currentOnEndChange by rememberUpdatedState(onEndChange)
     val currentOnSeek by rememberUpdatedState(onSeek)
@@ -71,6 +81,7 @@ fun ClipRangeControl(
     val keepColor = MaterialTheme.colorScheme.primary
     val removeColor = MaterialTheme.colorScheme.error
     val playheadColor = Color(0xFFFF5C72)
+    val keyframeTickColor = Color.White.copy(alpha = 0.55f)
     val imageBitmaps = remember(thumbnails) { thumbnails.map { it.bitmap.asImageBitmap() } }
 
     val effectiveWindowStart = windowStartMs.coerceIn(0L, durationMs.coerceAtLeast(0L))
@@ -90,6 +101,7 @@ fun ClipRangeControl(
                     val trackWidth = size.width.toFloat().coerceAtLeast(1f)
                     val handleInset = 10.dp.toPx()
                     val usableWidth = (trackWidth - handleInset * 2f).coerceAtLeast(1f)
+                    val snapPx = 9.dp.toPx()
 
                     fun timeAt(x: Float): Long {
                         val winStart = currentWindowStart
@@ -116,17 +128,42 @@ fun ClipRangeControl(
                     val endDist = abs(downX - endX)
                     val playheadDist = abs(downX - playheadX)
 
-                    // Pick the closest control so playhead isn't trapped when near IN/OUT handles.
                     val target = when {
                         playheadDist <= playheadTolerance && playheadDist < minOf(startDist, endDist) -> 2
                         minOf(startDist, endDist) <= handleTolerance -> if (startDist <= endDist) 0 else 1
                         else -> 2
                     }
 
+                    if (target == 0 || target == 1) {
+                        currentOnDragStart()
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+
+                    var lastSnappedKeyframe: Long? = null
+
+                    fun maybeSnapToKeyframe(rawMs: Long): Long {
+                        if (!currentSnap || currentKeyframes.isEmpty()) return rawMs
+                        val rawX = xAt(rawMs)
+                        val nearest = currentKeyframes.minByOrNull { abs(it - rawMs) } ?: return rawMs
+                        return if (abs(xAt(nearest) - rawX) <= snapPx) {
+                            if (lastSnappedKeyframe != nearest) {
+                                lastSnappedKeyframe = nearest
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            }
+                            nearest
+                        } else {
+                            lastSnappedKeyframe = null
+                            rawMs
+                        }
+                    }
+
                     fun updateSingle(x: Float) {
                         val value = timeAt(x)
                         when (target) {
-                            0 -> currentOnStartChange(value.coerceIn(0L, (currentSelection.endMs - 1L).coerceAtLeast(0L)))
+                            0 -> {
+                                val snapped = maybeSnapToKeyframe(value)
+                                currentOnStartChange(snapped.coerceIn(0L, (currentSelection.endMs - 1L).coerceAtLeast(0L)))
+                            }
                             1 -> currentOnEndChange(value.coerceIn((currentSelection.startMs + 1L).coerceAtMost(durationMs), durationMs))
                             else -> currentOnSeek(value.coerceIn(0L, durationMs))
                         }
@@ -170,7 +207,7 @@ fun ClipRangeControl(
         }
 
         val trackTop = 14.dp.toPx()
-        val trackHeight = size.height - 26.dp.toPx()
+        val trackHeight = size.height - 28.dp.toPx()
         val trackRect = Rect(handleInset, trackTop, size.width - handleInset, trackTop + trackHeight)
         val cornerRadius = CornerRadius(10.dp.toPx())
         val trackPath = Path().apply { addRoundRect(RoundRect(trackRect, cornerRadius)) }
@@ -218,20 +255,10 @@ fun ClipRangeControl(
                         size = Size(trackRect.right - endX, trackRect.height)
                     )
                 }
-                // Top and bottom active selection rails.
                 val railThickness = 3.dp.toPx()
-                drawRect(
-                    color = keepColor,
-                    topLeft = Offset(startX, trackRect.top),
-                    size = Size((endX - startX).coerceAtLeast(2f), railThickness)
-                )
-                drawRect(
-                    color = keepColor,
-                    topLeft = Offset(startX, trackRect.bottom - railThickness),
-                    size = Size((endX - startX).coerceAtLeast(2f), railThickness)
-                )
+                drawRect(color = keepColor, topLeft = Offset(startX, trackRect.top), size = Size((endX - startX).coerceAtLeast(2f), railThickness))
+                drawRect(color = keepColor, topLeft = Offset(startX, trackRect.bottom - railThickness), size = Size((endX - startX).coerceAtLeast(2f), railThickness))
             } else {
-                // REMOVE_SELECTION: highlight outer kept parts with lime rails, shade middle cut-out in red.
                 val railThickness = 3.dp.toPx()
                 if (startX > trackRect.left) {
                     drawRect(color = keepColor, topLeft = Offset(trackRect.left, trackRect.top), size = Size(startX - trackRect.left, railThickness))
@@ -249,7 +276,30 @@ fun ClipRangeControl(
             }
         }
 
-        // 3. Prominent IN and OUT grab handles with center grip ticks.
+        // 3. Subtle keyframe ticks directly under the track (lossless cut guide, zero UI clutter).
+        if (snapToKeyframes && keyframesMs.isNotEmpty()) {
+            val tickTop = trackRect.bottom + 3.dp.toPx()
+            val tickBottom = tickTop + 4.dp.toPx()
+            var lastDrawnX = Float.NEGATIVE_INFINITY
+            val minSpacing = 4.dp.toPx()
+            keyframesMs.forEach { kfMs ->
+                if (kfMs in effectiveWindowStart..effectiveWindowEnd) {
+                    val kx = xAt(kfMs)
+                    if (kx - lastDrawnX >= minSpacing) {
+                        lastDrawnX = kx
+                        drawLine(
+                            color = keyframeTickColor,
+                            start = Offset(kx, tickTop),
+                            end = Offset(kx, tickBottom),
+                            strokeWidth = 1.5.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. Prominent IN and OUT grab handles with center grip ticks.
         val handleColor = if (trimMode == TrimMode.KEEP_SELECTION) keepColor else removeColor
         val handleWidth = 14.dp.toPx()
         val handleHeight = trackRect.height + 6.dp.toPx()
@@ -274,13 +324,13 @@ fun ClipRangeControl(
             )
         }
 
-        // 4. Playhead marker (only drawn when inside the visible zoom window).
+        // 5. Playhead marker.
         if (playheadX in (trackRect.left - 4f)..(trackRect.right + 4f)) {
             val clampedX = playheadX.coerceIn(trackRect.left, trackRect.right)
             drawLine(
                 color = Color.White,
                 start = Offset(clampedX, 4.dp.toPx()),
-                end = Offset(clampedX, size.height - 4.dp.toPx()),
+                end = Offset(clampedX, trackRect.bottom + 2.dp.toPx()),
                 strokeWidth = 3.dp.toPx(),
                 cap = StrokeCap.Round
             )

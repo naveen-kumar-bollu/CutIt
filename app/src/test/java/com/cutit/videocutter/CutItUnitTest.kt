@@ -1,12 +1,15 @@
 package com.cutit.videocutter
 
+import com.cutit.videocutter.domain.model.ExportMode
 import com.cutit.videocutter.domain.model.MediaStream
 import com.cutit.videocutter.domain.model.MediaStreamType
 import com.cutit.videocutter.domain.model.OutputContainer
+import com.cutit.videocutter.domain.model.ResolutionPreset
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.isCopyCompatibleWith
 import com.cutit.videocutter.domain.timecode.Timecode
 import com.cutit.videocutter.ui.editor.EditorViewModel
+import com.cutit.videocutter.ui.export.ExportUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -46,6 +49,28 @@ class CutItUnitTest {
     }
 
     @Test
+    fun editorUndoRestoresPreviousSelection() {
+        val vm = EditorViewModel()
+        vm.setDuration(60_000L)
+        assertFalse(vm.uiState.value.canUndo)
+
+        vm.setStart(10_000L, recordUndo = true)
+        vm.setEnd(40_000L, recordUndo = true)
+        assertTrue(vm.uiState.value.canUndo)
+        assertEquals(10_000L, vm.uiState.value.selection?.startMs)
+        assertEquals(40_000L, vm.uiState.value.selection?.endMs)
+
+        vm.undo()
+        assertEquals(10_000L, vm.uiState.value.selection?.startMs)
+        assertEquals(60_000L, vm.uiState.value.selection?.endMs)
+
+        vm.undo()
+        assertEquals(0L, vm.uiState.value.selection?.startMs)
+        assertEquals(60_000L, vm.uiState.value.selection?.endMs)
+        assertFalse(vm.uiState.value.canUndo)
+    }
+
+    @Test
     fun editorCutOutMiddleComputesRemainingDurationAndZooms() {
         val vm = EditorViewModel()
         vm.setDuration(100_000L)
@@ -58,6 +83,18 @@ class CutItUnitTest {
         val zoomed = vm.uiState.value
         assertEquals(4f, zoomed.zoomLevel, 0.01f)
         assertEquals(25_000L, zoomed.effectiveWindowEndMs - zoomed.windowStartMs)
+    }
+
+    @Test
+    fun losslessCopyIsDefaultAndReencodeIsOptIn() {
+        val defaultState = ExportUiState()
+        assertFalse(defaultState.requiresReencode)
+
+        val precisionState = defaultState.copy(selectedMode = ExportMode.PRECISION)
+        assertTrue(precisionState.requiresReencode)
+
+        val scaledState = defaultState.copy(resolutionPreset = ResolutionPreset.P720)
+        assertTrue(scaledState.requiresReencode)
     }
 
     @Test
