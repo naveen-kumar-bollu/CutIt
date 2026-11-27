@@ -131,6 +131,9 @@ class ExportWorker(
                 if (s != null && e != null && e > s) TrimSelection(s, e) else null
             } else null
         }
+        val fadeIn = inputData.getFloat(KEY_FADE_IN, 0f)
+        val fadeOut = inputData.getFloat(KEY_FADE_OUT, 0f)
+        val volumeBoost = inputData.getFloat(KEY_VOLUME_BOOST, 1.0f)
         val indexes = inputData.getString(KEY_STREAMS).orEmpty().split(',')
             .mapNotNull(String::toIntOrNull).toSet()
         require(indexes.isNotEmpty()) { "No streams selected" }
@@ -145,7 +148,10 @@ class ExportWorker(
             cuts = cuts,
             rotationDegrees = rotationDegrees,
             resolutionPreset = resolutionPreset,
-            outputDisplayName = outputName
+            outputDisplayName = outputName,
+            fadeInSeconds = fadeIn,
+            fadeOutSeconds = fadeOut,
+            volumeBoostRatio = volumeBoost
         )
     }
 
@@ -223,6 +229,9 @@ class ExportWorker(
         const val KEY_EXPORT_DURATION = "export_duration_ms"
         const val KEY_STREAMS = "streams"
         const val KEY_CUTS = "cuts"
+        const val KEY_FADE_IN = "fade_in"
+        const val KEY_FADE_OUT = "fade_out"
+        const val KEY_VOLUME_BOOST = "volume_boost"
         const val KEY_PROGRESS = "progress"
         const val KEY_STATUS = "status"
         const val KEY_ERROR = "error"
@@ -243,7 +252,10 @@ class ExportWorker(
             KEY_OUTPUT_NAME to request.outputDisplayName,
             KEY_EXPORT_DURATION to exportDurationMs,
             KEY_STREAMS to request.selectedStreamIndexes.sorted().joinToString(","),
-            KEY_CUTS to request.cuts.joinToString(";") { "${it.startMs},${it.endMs}" }
+            KEY_CUTS to request.cuts.joinToString(";") { "${it.startMs},${it.endMs}" },
+            KEY_FADE_IN to request.fadeInSeconds,
+            KEY_FADE_OUT to request.fadeOutSeconds,
+            KEY_VOLUME_BOOST to request.volumeBoostRatio
         )
     }
 }

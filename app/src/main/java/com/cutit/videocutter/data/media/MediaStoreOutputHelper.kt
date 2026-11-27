@@ -28,9 +28,9 @@ object MediaStoreOutputHelper {
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         }
         val relativePath = if (container.isAudioOnly) {
-            "${Environment.DIRECTORY_MUSIC}/CutIt"
+            "CutIt/Music"
         } else {
-            "${Environment.DIRECTORY_MOVIES}/CutIt"
+            "CutIt/Videos"
         }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)

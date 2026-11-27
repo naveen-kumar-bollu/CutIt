@@ -20,6 +20,7 @@ data class VideoMetadataUiState(
     val isLoadingThumbnails: Boolean = false,
     val metadata: VideoMetadata? = null,
     val thumbnails: List<VideoThumbnail> = emptyList(),
+    val audioAmplitudes: List<Float> = emptyList(),
     val error: String? = null
 )
 
@@ -42,8 +43,9 @@ class VideoMetadataViewModel(private val repository: VideoMetadataRepository) : 
             _uiState.value = VideoMetadataUiState(isLoading = true)
             try {
                 val metadata = repository.inspect(uri)
+                val amplitudes = runCatching { repository.loadAudioAmplitudes(uri, count = 120) }.getOrDefault(emptyList())
                 loadedMetadata = metadata
-                _uiState.value = VideoMetadataUiState(metadata = metadata)
+                _uiState.value = VideoMetadataUiState(metadata = metadata, audioAmplitudes = amplitudes)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {

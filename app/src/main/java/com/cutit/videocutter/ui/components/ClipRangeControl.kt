@@ -55,6 +55,7 @@ fun ClipRangeControl(
     windowEndMs: Long = durationMs,
     zoomLevel: Float = 1f,
     thumbnails: List<VideoThumbnail> = emptyList(),
+    audioAmplitudes: List<Float> = emptyList(),
     keyframesMs: List<Long> = emptyList(),
     snapToKeyframes: Boolean = false,
     onDragStart: () -> Unit = {},
@@ -230,7 +231,7 @@ fun ClipRangeControl(
         }
         val playheadX = xAt(clampedPlayheadMs)
 
-        // 1. Track background & integrated filmstrip thumbnails.
+        // 1. Track background & integrated filmstrip thumbnails or audio waveform.
         drawRoundRect(
             color = trackColor,
             topLeft = trackRect.topLeft,
@@ -247,6 +248,30 @@ fun ClipRangeControl(
                         image = bitmap,
                         dstOffset = IntOffset(dstLeft, trackRect.top.roundToInt()),
                         dstSize = IntSize((dstRight - dstLeft).coerceAtLeast(1), trackRect.height.roundToInt())
+                    )
+                }
+            }
+        }
+        if (audioAmplitudes.isNotEmpty() && imageBitmaps.isEmpty()) {
+            clipPath(trackPath) {
+                val barSpacing = trackRect.width / audioAmplitudes.size
+                val centerY = trackRect.center.y
+                val maxBarHeight = trackRect.height * 0.75f
+                audioAmplitudes.forEachIndexed { idx, amp ->
+                    val barX = trackRect.left + (idx + 0.5f) * barSpacing
+                    val barH = (amp * maxBarHeight).coerceAtLeast(4f)
+                    val isInsideKeptRegion = if (trimMode == TrimMode.KEEP_SELECTION) {
+                        barX in startX..endX
+                    } else {
+                        cuts.none { barX in xAt(it.startMs)..xAt(it.endMs) }
+                    }
+                    val barColor = if (isInsideKeptRegion) keepColor.copy(alpha = 0.90f) else Color.White.copy(alpha = 0.35f)
+                    drawLine(
+                        color = barColor,
+                        start = Offset(barX, centerY - barH / 2f),
+                        end = Offset(barX, centerY + barH / 2f),
+                        strokeWidth = 2.dp.toPx(),
+                        cap = StrokeCap.Round
                     )
                 }
             }

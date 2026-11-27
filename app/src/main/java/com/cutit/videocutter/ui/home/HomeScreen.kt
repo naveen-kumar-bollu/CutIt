@@ -37,11 +37,15 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -78,6 +82,8 @@ import androidx.media3.exoplayer.SeekParameters
 import androidx.work.WorkManager
 import com.cutit.videocutter.R
 import com.cutit.videocutter.data.media.MediaStoreOutputHelper
+import com.cutit.videocutter.data.media.RingtoneHelper
+import com.cutit.videocutter.data.media.RingtoneTarget
 import com.cutit.videocutter.data.repository.DefaultVideoMetadataRepository
 import com.cutit.videocutter.data.repository.ExportHistoryItem
 import com.cutit.videocutter.data.repository.ExportHistoryRepository
@@ -119,6 +125,7 @@ fun HomeScreen(
     var pendingUseDirectSave by remember { mutableStateOf(false) }
     var pendingOutputName by remember { mutableStateOf<String?>(null) }
     var hasAskedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    var showHistoryDialog by rememberSaveable { mutableStateOf(false) }
 
     val editorViewModel: EditorViewModel = viewModel()
     val editorState by editorViewModel.uiState.collectAsStateWithLifecycle()
@@ -193,7 +200,11 @@ fun HomeScreen(
     val mkvOutputPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/x-matroska"), onOutputPicked)
     val movOutputPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/quicktime"), onOutputPicked)
     val webmOutputPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("video/webm"), onOutputPicked)
+    val mp3OutputPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/mpeg"), onOutputPicked)
+    val wavOutputPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/x-wav"), onOutputPicked)
     val m4aOutputPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/mp4"), onOutputPicked)
+    val aacOutputPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/aac"), onOutputPicked)
+    val oggOutputPicker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("audio/ogg"), onOutputPicked)
 
     val launchOutputPicker: (OutputContainer) -> Unit = { container ->
         val filename = exportViewModel.suggestOutputFilename(
@@ -208,7 +219,11 @@ fun HomeScreen(
             OutputContainer.MKV -> mkvOutputPicker.launch(filename)
             OutputContainer.MOV -> movOutputPicker.launch(filename)
             OutputContainer.WEBM -> webmOutputPicker.launch(filename)
+            OutputContainer.MP3 -> mp3OutputPicker.launch(filename)
+            OutputContainer.WAV -> wavOutputPicker.launch(filename)
             OutputContainer.M4A -> m4aOutputPicker.launch(filename)
+            OutputContainer.AAC -> aacOutputPicker.launch(filename)
+            OutputContainer.OGG -> oggOutputPicker.launch(filename)
         }
     }
 
@@ -300,15 +315,43 @@ fun HomeScreen(
                         )
                     }
                 }
-                if (videoUri != null) {
-                    OutlinedButton(
-                        onClick = { picker.launch(arrayOf("video/*")) },
-                        enabled = !exportState.isExporting,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, CutItSurfaceVariant),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) { Text("Change video", color = CutItAccent, style = MaterialTheme.typography.labelLarge) }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (videoUri == null) {
+                        OutlinedButton(
+                            onClick = { showHistoryDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, CutItSurfaceVariant),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("🕒", style = MaterialTheme.typography.labelLarge)
+                                if (exportState.history.isNotEmpty()) {
+                                    Text("History (${exportState.history.size})", color = CutItAccent, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = { picker.launch(arrayOf("video/*", "audio/*")) },
+                            enabled = !exportState.isExporting,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, CutItSurfaceVariant),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) { Text("Change media", color = CutItAccent, style = MaterialTheme.typography.labelLarge) }
+                    }
                 }
+            }
+
+            if (showHistoryDialog) {
+                HistoryDialog(
+                    items = exportState.history,
+                    onDismiss = { showHistoryDialog = false },
+                    onOpen = { item -> openExportedMedia(context, item) },
+                    onShare = { item -> shareExportedMedia(context, item) },
+                    onCancel = exportViewModel::cancelHistoryExport,
+                    onRemove = exportViewModel::removeHistoryItem,
+                    onClearFinished = exportViewModel::clearFinishedHistory
+                )
             }
 
             if (videoUri != null) {
@@ -339,16 +382,11 @@ fun HomeScreen(
                         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        EmptyPreview(onClick = { picker.launch(arrayOf("video/*")) })
-                        FeatureHighlights()
-                        RecentExports(
-                            items = exportState.history,
-                            onOpen = { item -> openExportedMedia(context, item) },
-                            onShare = { item -> shareExportedMedia(context, item) },
-                            onCancel = exportViewModel::cancelHistoryExport,
-                            onRemove = exportViewModel::removeHistoryItem,
-                            onClearFinished = exportViewModel::clearFinishedHistory
+                        EmptyPreview(
+                            onSelectVideo = { picker.launch(arrayOf("video/*")) },
+                            onSelectAudio = { picker.launch(arrayOf("audio/*")) }
                         )
+                        FeatureHighlights()
                         PrivacyFooter()
                     }
                 }
@@ -435,70 +473,210 @@ private fun RecentExports(
                 }
             }
             items.take(6).forEach { item ->
-                Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(CutItSurfaceHigh).padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                HistoryItemCard(
+                    item = item,
+                    onOpen = onOpen,
+                    onShare = onShare,
+                    onCancel = onCancel,
+                    onRemove = onRemove
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryItemCard(
+    item: ExportHistoryItem,
+    onOpen: (ExportHistoryItem) -> Unit,
+    onShare: (ExportHistoryItem) -> Unit,
+    onCancel: (ExportHistoryItem) -> Unit,
+    onRemove: (String) -> Unit
+) {
+    val context = LocalContext.current
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(CutItSurfaceHigh).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    item.displayName ?: "${item.container.name} · ${item.mode.name.replace('_', ' ').lowercase()}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val metaLine = buildList {
+                    add(item.container.name)
+                    if (item.durationMs > 0L) add(Timecode.formatCompact(item.durationMs))
+                    item.fileSizeBytes?.let { add(formatFileSize(it)) }
+                }.joinToString(" · ")
+                Text(
+                    metaLine,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    when (item.status) {
+                        ExportHistoryItem.STATUS_COMPLETE -> "Complete"
+                        ExportHistoryItem.STATUS_FAILED -> item.message ?: "Failed"
+                        ExportHistoryItem.STATUS_CANCELLED -> "Cancelled"
+                        ExportHistoryItem.STATUS_RUNNING -> item.message ?: "Exporting · ${item.progress}%"
+                        else -> item.message ?: "Queued"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = when (item.status) {
+                        ExportHistoryItem.STATUS_FAILED -> MaterialTheme.colorScheme.error
+                        ExportHistoryItem.STATUS_COMPLETE -> CutItAccent
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            }
+            if (!item.isActive) {
+                TextButton(
+                    onClick = { onRemove(item.workId) },
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) { Text("×", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.titleMedium) }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (item.status == ExportHistoryItem.STATUS_COMPLETE) {
+                OutlinedButton(
+                    onClick = { onOpen(item) },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) { Text("Open") }
+                FilledTonalButton(
+                    onClick = { onShare(item) },
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = CutItAccent, contentColor = CutItOnAccent),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) { Text("Share") }
+                if (item.container.isAudioOnly) {
+                    OutlinedButton(
+                        onClick = { RingtoneHelper.setAsTone(context, Uri.parse(item.outputUri), RingtoneTarget.RINGTONE) },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                    ) { Text("Set Ringtone 🔔", style = MaterialTheme.typography.labelSmall) }
+                }
+            } else if (item.isActive) {
+                OutlinedButton(
+                    onClick = { onCancel(item) },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) { Text("Cancel") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HistoryDialog(
+    items: List<ExportHistoryItem>,
+    onDismiss: () -> Unit,
+    onOpen: (ExportHistoryItem) -> Unit,
+    onShare: (ExportHistoryItem) -> Unit,
+    onCancel: (ExportHistoryItem) -> Unit,
+    onRemove: (String) -> Unit,
+    onClearFinished: () -> Unit
+) {
+    var selectedTab by rememberSaveable { mutableStateOf(0) }
+    val videoItems = remember(items) { items.filter { !it.container.isAudioOnly } }
+    val audioItems = remember(items) { items.filter { it.container.isAudioOnly } }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 560.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        ) {
+            Column(
+                modifier = Modifier.padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                item.displayName ?: "${item.container.name} · ${item.mode.name.replace('_', ' ').lowercase()}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            val metaLine = buildList {
-                                add(item.container.name)
-                                if (item.durationMs > 0L) add(Timecode.formatCompact(item.durationMs))
-                                item.fileSizeBytes?.let { add(formatFileSize(it)) }
-                            }.joinToString(" · ")
-                            Text(
-                                metaLine,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                when (item.status) {
-                                    ExportHistoryItem.STATUS_COMPLETE -> "Complete"
-                                    ExportHistoryItem.STATUS_FAILED -> item.message ?: "Failed"
-                                    ExportHistoryItem.STATUS_CANCELLED -> "Cancelled"
-                                    ExportHistoryItem.STATUS_RUNNING -> item.message ?: "Exporting · ${item.progress}%"
-                                    else -> item.message ?: "Queued"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = when (item.status) {
-                                    ExportHistoryItem.STATUS_FAILED -> MaterialTheme.colorScheme.error
-                                    ExportHistoryItem.STATUS_COMPLETE -> CutItAccent
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                        }
-                        if (!item.isActive) {
-                            TextButton(
-                                onClick = { onRemove(item.workId) },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                            ) { Text("×", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.titleMedium) }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("🕒", style = MaterialTheme.typography.titleLarge)
+                        Text("Export History", style = MaterialTheme.typography.titleLarge)
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Text("✕", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+
+                TabRow(
+                    selectedTabIndex = selectedTab,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    contentColor = CutItAccent
+                ) {
+                    Tab(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        text = { Text("Videos (${videoItems.size})", style = MaterialTheme.typography.titleSmall) }
+                    )
+                    Tab(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        text = { Text("Audios (${audioItems.size})", style = MaterialTheme.typography.titleSmall) }
+                    )
+                }
+
+                val currentTabItems = if (selectedTab == 0) videoItems else audioItems
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        if (selectedTab == 0) "Video Exports" else "Audio Exports",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (currentTabItems.any { !it.isActive }) {
+                        TextButton(onClick = onClearFinished) {
+                            Text("Clear finished", color = CutItAccent, style = MaterialTheme.typography.labelSmall)
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (item.status == ExportHistoryItem.STATUS_COMPLETE) {
-                            OutlinedButton(
-                                onClick = { onOpen(item) },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) { Text("Open") }
-                            FilledTonalButton(
-                                onClick = { onShare(item) },
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = CutItAccent, contentColor = CutItOnAccent),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) { Text("Share") }
-                        } else if (item.isActive) {
-                            OutlinedButton(
-                                onClick = { onCancel(item) },
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                            ) { Text("Cancel") }
+                }
+
+                if (currentTabItems.isEmpty()) {
+                    Box(
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            if (selectedTab == 0) "No video exports yet" else "No audio exports yet",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        currentTabItems.forEach { item ->
+                            HistoryItemCard(
+                                item = item,
+                                onOpen = onOpen,
+                                onShare = onShare,
+                                onCancel = onCancel,
+                                onRemove = onRemove
+                            )
                         }
                     }
                 }
@@ -508,12 +686,14 @@ private fun RecentExports(
 }
 
 @Composable
-private fun EmptyPreview(onClick: () -> Unit) {
+private fun EmptyPreview(
+    onSelectVideo: () -> Unit,
+    onSelectAudio: () -> Unit
+) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .clickable(onClick = onClick),
+            .clip(RoundedCornerShape(24.dp)),
         shape = RoundedCornerShape(24.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(1.5.dp, CutItAccent.copy(alpha = 0.35f))
@@ -535,38 +715,44 @@ private fun EmptyPreview(onClick: () -> Unit) {
                     Text("🎬", style = MaterialTheme.typography.headlineMedium)
                 }
             }
+            Text(
+                "Select Media to Cut",
+                style = MaterialTheme.typography.headlineSmall,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurface
+            )
             Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    "Select a Video to Cut",
-                    style = MaterialTheme.typography.headlineSmall,
-                    textAlign = TextAlign.Center,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    "Lossless trimming · 100% stays on your device",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center
-                )
-            }
-            Button(
-                onClick = onClick,
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = CutItAccent, contentColor = CutItOnAccent),
-                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 4.dp)
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Button(
+                    onClick = onSelectVideo,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = CutItAccent, contentColor = CutItOnAccent),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("📂", style = MaterialTheme.typography.titleMedium)
-                    Text("Open Video File", style = MaterialTheme.typography.titleMedium)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("🎬", style = MaterialTheme.typography.titleMedium)
+                        Text("Select Video File", style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+                FilledTonalButton(
+                    onClick = onSelectAudio,
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("🎵", style = MaterialTheme.typography.titleMedium)
+                        Text("Select Audio File", style = MaterialTheme.typography.titleMedium)
+                    }
                 }
             }
         }
@@ -917,40 +1103,72 @@ private fun VideoWorkspace(
                 .background(Color.Black),
             contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .aspectRatio(rotatedContainerAspect, matchHeightConstraintsFirst = true)
-                    .fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                val fitScale = if (userRotation == 90 || userRotation == 270) {
-                    minOf(videoAspect, 1f / videoAspect)
-                } else 1f
-                AndroidView(
-                    modifier = Modifier
-                        .aspectRatio(videoAspect)
-                        .graphicsLayer {
-                            rotationZ = userRotation.toFloat()
-                            scaleX = fitScale
-                            scaleY = fitScale
-                        },
-                    factory = { viewContext ->
-                        TextureView(viewContext).also { tv ->
-                            tv.tag = player
-                            player.setVideoTextureView(tv)
+            if (meta != null && (meta.isAudioOnly || meta.artworkBitmap != null)) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = Color(0xFF0F172A)
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                        if (meta.artworkBitmap != null) {
+                            Image(
+                                bitmap = meta.artworkBitmap.asImageBitmap(),
+                                contentDescription = "Song Artwork",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .size(if (isExpandedPreview) 180.dp else 130.dp)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(Color.Black.copy(alpha = 0.3f))
+                            )
+                        } else {
+                            Surface(
+                                modifier = Modifier.size(90.dp),
+                                shape = CircleShape,
+                                color = CutItAccentContainer,
+                                border = BorderStroke(1.5.dp, CutItAccent.copy(alpha = 0.5f))
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Text("🎵", style = MaterialTheme.typography.headlineLarge)
+                                }
+                            }
                         }
-                    },
-                    update = { tv ->
-                        if (tv.tag !== player) {
-                            tv.tag = player
-                            player.setVideoTextureView(tv)
-                        }
-                    },
-                    onRelease = { tv ->
-                        tv.tag = null
-                        player.clearVideoTextureView(tv)
                     }
-                )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .aspectRatio(rotatedContainerAspect, matchHeightConstraintsFirst = true)
+                        .fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val fitScale = if (userRotation == 90 || userRotation == 270) {
+                        minOf(videoAspect, 1f / videoAspect)
+                    } else 1f
+                    AndroidView(
+                        modifier = Modifier
+                            .aspectRatio(videoAspect)
+                            .graphicsLayer {
+                                rotationZ = userRotation.toFloat()
+                                scaleX = fitScale
+                                scaleY = fitScale
+                            },
+                        factory = { viewContext ->
+                            TextureView(viewContext).also { tv ->
+                                tv.tag = player
+                                player.setVideoTextureView(tv)
+                            }
+                        },
+                        update = { tv ->
+                            if (tv.tag !== player) {
+                                tv.tag = player
+                                player.setVideoTextureView(tv)
+                            }
+                        },
+                        onRelease = { tv ->
+                            tv.tag = null
+                            player.clearVideoTextureView(tv)
+                        }
+                    )
+                }
             }
             // Playhead timecode pill (whole seconds only, no milliseconds)
             Surface(
@@ -1132,6 +1350,7 @@ private fun VideoWorkspace(
                     windowEndMs = editorState.effectiveWindowEndMs,
                     zoomLevel = editorState.zoomLevel,
                     thumbnails = metadataState.thumbnails,
+                    audioAmplitudes = metadataState.audioAmplitudes,
                     keyframesMs = exportState.keyframesMs,
                     snapToKeyframes = !exportState.requiresReencode,
                     onDragStart = editorViewModel::recordUndoSnapshot,

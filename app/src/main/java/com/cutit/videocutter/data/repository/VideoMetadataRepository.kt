@@ -20,6 +20,7 @@ interface VideoMetadataRepository {
         endMs: Long = metadata.durationMs,
         count: Int = 8
     ): List<VideoThumbnail>
+    suspend fun loadAudioAmplitudes(uri: Uri, count: Int = 120): List<Float>
 }
 
 class DefaultVideoMetadataRepository(context: Context) : VideoMetadataRepository {
@@ -30,6 +31,13 @@ class DefaultVideoMetadataRepository(context: Context) : VideoMetadataRepository
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(appContext, uri)
+            val embeddedPic = retriever.embeddedPicture
+            val artwork = if (embeddedPic != null && embeddedPic.isNotEmpty()) {
+                runCatching {
+                    android.graphics.BitmapFactory.decodeByteArray(embeddedPic, 0, embeddedPic.size)
+                }.getOrNull()
+            } else null
+
             VideoMetadata(
                 durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L,
                 width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull(),
@@ -38,7 +46,10 @@ class DefaultVideoMetadataRepository(context: Context) : VideoMetadataRepository
                 mimeType = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE),
                 rotationDegrees = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()?.mod(360) ?: 0,
                 displayName = displayName,
-                fileSizeBytes = fileSizeBytes
+                fileSizeBytes = fileSizeBytes,
+                title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE),
+                artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST),
+                artworkBitmap = artwork
             )
         } finally {
             retriever.release()
@@ -126,5 +137,9 @@ class DefaultVideoMetadataRepository(context: Context) : VideoMetadataRepository
         )
         if (scaled !== original) original.recycle()
         return scaled
+    }
+
+    override suspend fun loadAudioAmplitudes(uri: Uri, count: Int): List<Float> {
+        return com.cutit.videocutter.media.metadata.AudioWaveformExtractor.extractAmplitudes(appContext, uri, count)
     }
 }

@@ -43,6 +43,9 @@ data class ExportUiState(
     val selectedStreamIndexes: Set<Int> = emptySet(),
     val rotationDegrees: Int = 0,
     val resolutionPreset: ResolutionPreset = ResolutionPreset.ORIGINAL,
+    val fadeInSeconds: Float = 0f,
+    val fadeOutSeconds: Float = 0f,
+    val volumeBoostRatio: Float = 1.0f,
     val progress: Float = 0f,
     val status: String? = null,
     val error: String? = null,
@@ -85,10 +88,19 @@ data class ExportUiState(
                 )
             }
         }
-        if (hasAudio && (!hasVideo || allStreams.any { it.type == MediaStreamType.AUDIO })) {
+        if (hasAudio) {
             val audioStreams = selected.filter { it.type == MediaStreamType.AUDIO }
-            val m4aAllowed = reencoding || audioStreams.all { it.isCopyCompatibleWith(OutputContainer.M4A) }
-            if (m4aAllowed) containers.add(OutputContainer.M4A)
+            listOf(
+                OutputContainer.MP3,
+                OutputContainer.WAV,
+                OutputContainer.M4A,
+                OutputContainer.AAC,
+                OutputContainer.OGG
+            ).forEach { container ->
+                if (reencoding || audioStreams.all { it.isCopyCompatibleWith(container) }) {
+                    if (container !in containers) containers.add(container)
+                }
+            }
         }
         return containers
     }
@@ -129,13 +141,24 @@ class ExportViewModel(
                 val selected = analysis.streams.filter { it.type == MediaStreamType.VIDEO || it.type == MediaStreamType.AUDIO }
                     .mapTo(mutableSetOf()) { it.index }
                 val preliminary = ExportUiState(analysis = analysis, selectedStreamIndexes = selected)
+                val isSourceAudioOnly = analysis.streams.none { it.type == MediaStreamType.VIDEO }
                 val suggested = analysis.sourceContainer ?: suggestContainer(analysis.containerNames)
                 val containers = preliminary.compatibleContainers()
                 val chosen = suggested?.takeIf { it in containers }
-                    ?: containers.firstOrNull { !it.isAudioOnly }
-                    ?: containers.firstOrNull()
+                    ?: if (isSourceAudioOnly) {
+                        containers.firstOrNull { it.isAudioOnly } ?: containers.firstOrNull()
+                    } else {
+                        containers.firstOrNull { !it.isAudioOnly } ?: containers.firstOrNull()
+                    }
+                val isAudioChosen = chosen?.isAudioOnly == true || isSourceAudioOnly
+                val finalSelected = if (isAudioChosen) {
+                    analysis.streams.filter { it.type == MediaStreamType.AUDIO }.mapTo(mutableSetOf()) { it.index }
+                } else {
+                    selected
+                }
                 _uiState.value = preliminary.copy(
                     selectedContainer = chosen,
+                    selectedStreamIndexes = finalSelected,
                     history = historyRepository.items.value
                 )
                 historyRepository.items.value.firstOrNull { it.inputUri == uri.toString() && it.isActive }
@@ -305,6 +328,18 @@ class ExportViewModel(
         return ((sourceBps / 8.0) * seconds * resolutionFactor * muteFactor).toLong().coerceAtLeast(32_768L)
     }
 
+    fun setFadeInSeconds(seconds: Float) {
+        _uiState.update { it.copy(fadeInSeconds = seconds) }
+    }
+
+    fun setFadeOutSeconds(seconds: Float) {
+        _uiState.update { it.copy(fadeOutSeconds = seconds) }
+    }
+
+    fun setVolumeBoostRatio(ratio: Float) {
+        _uiState.update { it.copy(volumeBoostRatio = ratio) }
+    }
+
     fun startExport(
         selection: TrimSelection,
         outputUri: Uri,
@@ -336,7 +371,10 @@ class ExportViewModel(
             cuts = cuts,
             rotationDegrees = current.rotationDegrees,
             resolutionPreset = current.resolutionPreset,
-            outputDisplayName = outputDisplayName
+            outputDisplayName = outputDisplayName,
+            fadeInSeconds = current.fadeInSeconds,
+            fadeOutSeconds = current.fadeOutSeconds,
+            volumeBoostRatio = current.volumeBoostRatio
         )
         val work = OneTimeWorkRequestBuilder<ExportWorker>()
             .setInputData(ExportWorker.inputData(request, exportDurationMs))
@@ -446,6 +484,10 @@ class ExportViewModel(
     private fun suggestContainer(formatNames: List<String>): OutputContainer? {
         val names = formatNames.map(String::lowercase)
         return when {
+            names.any { "mp3" in it } -> OutputContainer.MP3
+            names.any { "wav" in it } -> OutputContainer.WAV
+            names.any { "aac" in it } -> OutputContainer.AAC
+            names.any { "ogg" in it } -> OutputContainer.OGG
             names.any { "webm" in it } -> OutputContainer.WEBM
             names.any { "matroska" in it } -> OutputContainer.MKV
             names.any { "quicktime" in it } -> OutputContainer.MOV

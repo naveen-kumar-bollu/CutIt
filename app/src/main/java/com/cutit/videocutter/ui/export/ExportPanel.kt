@@ -283,6 +283,55 @@ fun ExportPanel(
                                 }
                             }
 
+                            if (state.hasAvailableAudio) {
+                                Text("Audio Fade & Volume Boost", style = MaterialTheme.typography.titleSmall)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Fade In:", style = MaterialTheme.typography.labelSmall)
+                                    listOf(0f to "Off", 1f to "1s", 2f to "2s", 3f to "3s").forEach { (sec, label) ->
+                                        FilterChip(
+                                            selected = state.fadeInSeconds == sec,
+                                            onClick = { viewModel.setFadeInSeconds(sec) },
+                                            enabled = !state.isExporting,
+                                            label = { Text(label, maxLines = 1, softWrap = false) }
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Fade Out:", style = MaterialTheme.typography.labelSmall)
+                                    listOf(0f to "Off", 1f to "1s", 2f to "2s", 3f to "3s").forEach { (sec, label) ->
+                                        FilterChip(
+                                            selected = state.fadeOutSeconds == sec,
+                                            onClick = { viewModel.setFadeOutSeconds(sec) },
+                                            enabled = !state.isExporting,
+                                            label = { Text(label, maxLines = 1, softWrap = false) }
+                                        )
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("Volume:", style = MaterialTheme.typography.labelSmall)
+                                    listOf(1.0f to "100%", 1.25f to "125%", 1.5f to "150%", 2.0f to "200%").forEach { (vol, label) ->
+                                        FilterChip(
+                                            selected = state.volumeBoostRatio == vol,
+                                            onClick = { viewModel.setVolumeBoostRatio(vol) },
+                                            enabled = !state.isExporting,
+                                            label = { Text(label, maxLines = 1, softWrap = false) }
+                                        )
+                                    }
+                                }
+                            }
+
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             Text("Streams", style = MaterialTheme.typography.titleSmall)
                             state.analysis.streams.filter { it.type != MediaStreamType.OTHER }.forEach { stream ->
@@ -335,9 +384,9 @@ fun ExportPanel(
                         ) {
                             val actionLabel = when {
                                 state.isExporting -> "Exporting…"
-                                directSaveAvailable && state.isAudioOnlySelected -> "Save audio to Music/CutIt"
-                                directSaveAvailable && trimMode == TrimMode.REMOVE_SELECTION -> "Cut out & save to Movies/CutIt"
-                                directSaveAvailable -> "Save to Movies/CutIt"
+                                directSaveAvailable && state.isAudioOnlySelected -> "Save to CutIt/Music"
+                                directSaveAvailable && trimMode == TrimMode.REMOVE_SELECTION -> "Cut out & save to CutIt/Videos"
+                                directSaveAvailable -> "Save to CutIt/Videos"
                                 state.isAudioOnlySelected -> "Extract audio (${state.selectedContainer?.name})"
                                 trimMode == TrimMode.REMOVE_SELECTION -> "Cut out & export"
                                 else -> "Choose output and export"

@@ -10,7 +10,11 @@ enum class OutputContainer(
     MKV("mkv", "video/x-matroska", "matroska"),
     MOV("mov", "video/quicktime", "mov"),
     WEBM("webm", "video/webm", "webm"),
-    M4A("m4a", "audio/mp4", "mp4", isAudioOnly = true)
+    MP3("mp3", "audio/mpeg", "mp3", isAudioOnly = true),
+    WAV("wav", "audio/x-wav", "wav", isAudioOnly = true),
+    M4A("m4a", "audio/mp4", "mp4", isAudioOnly = true),
+    AAC("aac", "audio/aac", "adts", isAudioOnly = true),
+    OGG("ogg", "audio/ogg", "ogg", isAudioOnly = true)
 }
 
 enum class ExportMode { FAST_STREAM_COPY, PRECISION }
@@ -58,7 +62,10 @@ data class ExportRequest(
     val cuts: List<TrimSelection> = emptyList(),
     val rotationDegrees: Int = 0,
     val resolutionPreset: ResolutionPreset = ResolutionPreset.ORIGINAL,
-    val outputDisplayName: String? = null
+    val outputDisplayName: String? = null,
+    val fadeInSeconds: Float = 0f,
+    val fadeOutSeconds: Float = 0f,
+    val volumeBoostRatio: Float = 1.0f
 )
 
 sealed interface ExportEvent {
@@ -78,7 +85,7 @@ fun MediaStream.isCopyCompatibleWith(container: OutputContainer): Boolean {
             )
             OutputContainer.MOV -> codecName in setOf("h264", "hevc", "mpeg4", "mjpeg", "prores", "dnxhd", "rawvideo")
             OutputContainer.WEBM -> codecName in setOf("vp8", "vp9", "av1")
-            OutputContainer.M4A -> false
+            else -> false
         }
         MediaStreamType.AUDIO -> when (container) {
             OutputContainer.MP4 -> codecName in setOf("aac", "alac", "ac3", "eac3", "mp3")
@@ -88,13 +95,17 @@ fun MediaStream.isCopyCompatibleWith(container: OutputContainer): Boolean {
             )
             OutputContainer.MOV -> codecName in setOf("aac", "alac", "mp3", "pcm_s16le", "pcm_s24le", "pcm_s32le")
             OutputContainer.WEBM -> codecName in setOf("opus", "vorbis")
+            OutputContainer.MP3 -> codecName in setOf("mp3", "mpeg")
+            OutputContainer.WAV -> codecName in setOf("pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_f32le", "pcm", "wav")
             OutputContainer.M4A -> codecName in setOf("aac", "alac", "mp3")
+            OutputContainer.AAC -> codecName in setOf("aac")
+            OutputContainer.OGG -> codecName in setOf("vorbis", "opus", "flac")
         }
         MediaStreamType.SUBTITLE -> when (container) {
             OutputContainer.MP4, OutputContainer.MOV -> codecName in setOf("mov_text", "tx3g")
             OutputContainer.MKV -> codecName in setOf("subrip", "srt", "ass", "ssa", "webvtt", "hdmv_pgs_subtitle", "dvd_subtitle")
             OutputContainer.WEBM -> codecName == "webvtt"
-            OutputContainer.M4A -> false
+            else -> false
         }
         MediaStreamType.OTHER -> false
     }
