@@ -3,14 +3,17 @@ package com.cutit.videocutter.ui.theme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-
-private val ColorOnDark = androidx.compose.ui.graphics.Color(0xFF10140C)
+import androidx.compose.ui.graphics.Color
 
 private val CutItColorScheme = darkColorScheme(
-    primary = CutItLime,
-    onPrimary = ColorOnDark,
+    primary = CutItAccent,
+    onPrimary = CutItOnAccent,
+    primaryContainer = CutItAccentContainer,
+    onPrimaryContainer = CutItAccent,
     secondary = CutItTeal,
-    onSecondary = ColorOnDark,
+    onSecondary = CutItOnAccent,
+    secondaryContainer = CutItAccentContainer,
+    onSecondaryContainer = CutItText,
     tertiary = CutItViolet,
     background = CutItBackground,
     onBackground = CutItText,
@@ -19,14 +22,14 @@ private val CutItColorScheme = darkColorScheme(
     surfaceVariant = CutItSurfaceVariant,
     onSurfaceVariant = CutItMuted,
     surfaceContainerLowest = CutItBackground,
-    surfaceContainerLow = androidx.compose.ui.graphics.Color(0xFF0E1219),
+    surfaceContainerLow = Color(0xFF131316),
     surfaceContainer = CutItSurface,
     surfaceContainerHigh = CutItSurfaceHigh,
     surfaceContainerHighest = CutItSurfaceVariant,
     outline = CutItSurfaceVariant,
     outlineVariant = CutItSurfaceHigh,
     error = CutItError,
-    onError = ColorOnDark
+    onError = CutItOnAccent
 )
 
 @Composable

@@ -54,7 +54,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -63,6 +62,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -97,9 +97,12 @@ import com.cutit.videocutter.ui.export.ExportUiState
 import com.cutit.videocutter.ui.export.ExportViewModel
 import com.cutit.videocutter.ui.export.ExportViewModelFactory
 import com.cutit.videocutter.ui.export.formatFileSize
+import com.cutit.videocutter.ui.theme.CutItAccent
+import com.cutit.videocutter.ui.theme.CutItAccentContainer
 import com.cutit.videocutter.ui.theme.CutItBackground
-import com.cutit.videocutter.ui.theme.CutItLime
+import com.cutit.videocutter.ui.theme.CutItOnAccent
 import com.cutit.videocutter.ui.theme.CutItSurfaceHigh
+import com.cutit.videocutter.ui.theme.CutItSurfaceVariant
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToLong
@@ -256,11 +259,11 @@ fun HomeScreen(
         }
     }
 
-    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+    Surface(modifier = Modifier.fillMaxSize(), color = CutItBackground) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Brush.verticalGradient(listOf(CutItBackground, Color(0xFF0C1017), CutItBackground)))
+                .background(CutItBackground)
                 .padding(WindowInsets.safeDrawing.asPaddingValues())
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -271,15 +274,17 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Box(
-                        Modifier.size(40.dp).clip(RoundedCornerShape(13.dp)).background(CutItLime),
-                        contentAlignment = Alignment.Center
+                    Surface(
+                        modifier = Modifier.size(40.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        color = CutItAccentContainer,
+                        border = BorderStroke(1.dp, CutItAccent.copy(alpha = 0.35f))
                     ) {
                         Image(
                             painter = painterResource(R.drawable.cutit_mascot),
                             contentDescription = null,
                             contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize().padding(1.dp)
+                            modifier = Modifier.fillMaxSize().padding(2.dp)
                         )
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -297,9 +302,9 @@ fun HomeScreen(
                         onClick = { picker.launch(arrayOf("video/*")) },
                         enabled = !exportState.isExporting,
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, CutItSurfaceHigh),
+                        border = BorderStroke(1.dp, CutItSurfaceVariant),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) { Text("Change video", color = CutItLime, style = MaterialTheme.typography.labelLarge) }
+                    ) { Text("Change video", color = CutItAccent, style = MaterialTheme.typography.labelLarge) }
                 }
             }
 
@@ -367,7 +372,7 @@ private fun shareExportedMedia(context: android.content.Context, item: ExportHis
 private fun PrivacyFooter() {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.Center) {
         Text("PRIVATE BY DESIGN", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.3.sp)
-        Text("  ·  ", color = CutItLime)
+        Text("  ·  ", color = CutItAccent)
         Text("ALL PROCESSING STAYS ON DEVICE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.0.sp)
     }
 }
@@ -385,6 +390,7 @@ private fun RecentExports(
     val hasFinished = items.any { !it.isActive }
     Card(
         shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -394,7 +400,7 @@ private fun RecentExports(
                     Text("Saved on this device (${items.size})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (hasFinished) {
-                    TextButton(onClick = onClearFinished) { Text("Clear finished", color = CutItLime) }
+                    TextButton(onClick = onClearFinished) { Text("Clear finished", color = CutItAccent) }
                 }
             }
             items.take(6).forEach { item ->
@@ -431,7 +437,7 @@ private fun RecentExports(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = when (item.status) {
                                     ExportHistoryItem.STATUS_FAILED -> MaterialTheme.colorScheme.error
-                                    ExportHistoryItem.STATUS_COMPLETE -> CutItLime
+                                    ExportHistoryItem.STATUS_COMPLETE -> CutItAccent
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
                             )
@@ -453,7 +459,7 @@ private fun RecentExports(
                             FilledTonalButton(
                                 onClick = { onShare(item) },
                                 shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = CutItLime, contentColor = Color(0xFF10140C)),
+                                colors = ButtonDefaults.filledTonalButtonColors(containerColor = CutItAccent, contentColor = CutItOnAccent),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) { Text("Share") }
                         } else if (item.isActive) {
@@ -472,41 +478,56 @@ private fun RecentExports(
 
 @Composable
 private fun EmptyPreview(onClick: () -> Unit) {
-    Box(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .aspectRatio(0.92f)
-            .clip(RoundedCornerShape(28.dp))
-            .background(Brush.linearGradient(listOf(Color(0xFF17212A), Color(0xFF10151E), Color(0xFF1D1A29))))
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, CutItSurfaceVariant)
     ) {
-        Box(Modifier.fillMaxSize().padding(22.dp)) {
-            Text("01 / EDIT", style = MaterialTheme.typography.labelMedium, color = CutItLime, letterSpacing = 1.5.sp)
-            Box(
-                Modifier
-                    .align(Alignment.Center)
-                    .size(144.dp)
-                    .clip(RoundedCornerShape(38.dp))
-                    .background(Brush.linearGradient(listOf(Color(0xFF28374A), Color(0xFF1C2431))))
-                    .clickable(onClick = onClick),
-                contentAlignment = Alignment.Center
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                modifier = Modifier.size(60.dp),
+                shape = RoundedCornerShape(16.dp),
+                color = CutItAccentContainer,
+                border = BorderStroke(1.dp, CutItAccent.copy(alpha = 0.30f))
             ) {
-                Text("▶", style = MaterialTheme.typography.displaySmall, color = CutItLime)
-            }
-            Column(Modifier.align(Alignment.BottomStart), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Make the cut\nthat matters.", style = MaterialTheme.typography.displaySmall)
-                Text(
-                    "Fast, lossless video trimming.\nYour source never leaves this device.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                Button(
-                    onClick = onClick,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = CutItLime, contentColor = Color(0xFF10140C)),
-                    modifier = Modifier.padding(top = 5.dp)
-                ) {
-                    Text("＋   Open a video", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp))
+                Box(contentAlignment = Alignment.Center) {
+                    Text("▶", style = MaterialTheme.typography.headlineSmall, color = CutItAccent)
                 }
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(
+                    "Select a video",
+                    style = MaterialTheme.typography.titleLarge,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    "Lossless trimming · Stays on device",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center
+                )
+            }
+            Button(
+                onClick = onClick,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = CutItAccent, contentColor = CutItOnAccent),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 13.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+            ) {
+                Text("Open video", style = MaterialTheme.typography.labelLarge)
             }
         }
     }
@@ -828,7 +849,7 @@ private fun VideoWorkspace(
                     "${Timecode.formatSeconds(editorState.playheadMs)} / ${Timecode.formatSeconds(durationMs)}$rotTag",
                     Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     style = MaterialTheme.typography.labelMedium,
-                    color = CutItLime
+                    color = CutItAccent
                 )
             }
             Surface(
@@ -886,7 +907,7 @@ private fun VideoWorkspace(
                 },
                 enabled = selection != null,
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(containerColor = CutItLime, contentColor = Color(0xFF10140C)),
+                colors = ButtonDefaults.filledTonalButtonColors(containerColor = CutItAccent, contentColor = CutItOnAccent),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
             ) {
                 Text(if (isPlaying) "Ⅱ Pause" else "▶ Play", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
@@ -895,11 +916,11 @@ private fun VideoWorkspace(
                 onClick = editorViewModel::toggleLooping,
                 shape = RoundedCornerShape(12.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                border = BorderStroke(1.dp, if (editorState.isLooping) CutItLime else CutItSurfaceHigh)
+                border = BorderStroke(1.dp, if (editorState.isLooping) CutItAccent else CutItSurfaceVariant)
             ) {
                 Text(
                     if (editorState.isLooping) "Loop" else "Once",
-                    color = if (editorState.isLooping) CutItLime else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (editorState.isLooping) CutItAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1
                 )
@@ -916,7 +937,7 @@ private fun VideoWorkspace(
                 onClick = editorViewModel::toggleMutePreview,
                 shape = RoundedCornerShape(12.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                border = BorderStroke(1.dp, if (editorState.isMutedPreview) MaterialTheme.colorScheme.error else CutItSurfaceHigh)
+                border = BorderStroke(1.dp, if (editorState.isMutedPreview) MaterialTheme.colorScheme.error else CutItSurfaceVariant)
             ) {
                 Text(
                     if (editorState.isMutedPreview) "Muted" else "Sound",
@@ -981,7 +1002,7 @@ private fun VideoWorkspace(
                         TextButton(
                             onClick = editorViewModel::resetSelection,
                             contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                        ) { Text("Reset", color = CutItLime) }
+                        ) { Text("Reset", color = CutItAccent) }
                     }
                 }
 
@@ -998,7 +1019,7 @@ private fun VideoWorkspace(
                             "Remove ${Timecode.formatCompact(selection.durationMs)} · Keep ${Timecode.formatCompact(editorState.exportedDurationMs)}"
                         },
                         style = MaterialTheme.typography.labelMedium,
-                        color = CutItLime
+                        color = CutItAccent
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                         if (editorState.zoomLevel > 1.01f) {
@@ -1086,6 +1107,7 @@ private fun VideoWorkspace(
                 // Clean Collapsible Fine Controls (Nudges + Exact Timestamps + Tappable Frames)
                 Card(
                     shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                 ) {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1118,7 +1140,7 @@ private fun VideoWorkspace(
                             Text(
                                 if (showFineControls) "Hide ▲" else "Show ▼",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = CutItLime,
+                                color = CutItAccent,
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -1254,7 +1276,7 @@ private fun BoundaryNudgeRow(
             label,
             modifier = Modifier.weight(0.9f),
             style = MaterialTheme.typography.labelMedium,
-            color = CutItLime,
+            color = CutItAccent,
             maxLines = 1,
             softWrap = false
         )
@@ -1280,6 +1302,7 @@ private fun SourceMetadata(state: VideoMetadataUiState, playbackState: String) {
     val metadata = state.metadata
     Card(
         shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     ) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {

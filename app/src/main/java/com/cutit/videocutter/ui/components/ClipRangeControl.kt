@@ -329,7 +329,7 @@ fun ClipRangeControl(
             )
             val gripX = left + handleWidth / 2f
             drawLine(
-                color = Color(0xFF10140C),
+                color = Color(0xFF071320),
                 start = Offset(gripX, handleTop + handleHeight * 0.30f),
                 end = Offset(gripX, handleTop + handleHeight * 0.70f),
                 strokeWidth = 2.dp.toPx(),
