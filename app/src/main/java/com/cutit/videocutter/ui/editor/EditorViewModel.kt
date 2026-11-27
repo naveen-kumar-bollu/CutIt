@@ -3,6 +3,7 @@ package com.cutit.videocutter.ui.editor
 import androidx.lifecycle.ViewModel
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
+import com.cutit.videocutter.domain.model.computeKeptSegments
 import com.cutit.videocutter.domain.timecode.Timecode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +15,8 @@ data class EditorUiState(
     val durationMs: Long = 0L,
     val playheadMs: Long = 0L,
     val selection: TrimSelection? = null,
+    val cuts: List<TrimSelection> = emptyList(),
+    val activeCutIndex: Int = 0,
     val trimMode: TrimMode = TrimMode.KEEP_SELECTION,
     val nudgeStepMs: Long = 5_000L,
     val isLooping: Boolean = true,
@@ -29,12 +32,34 @@ data class EditorUiState(
     val effectiveWindowEndMs: Long
         get() = if (windowEndMs > windowStartMs) windowEndMs else durationMs
 
+    val activeCuts: List<TrimSelection>
+        get() {
+            if (trimMode != TrimMode.REMOVE_SELECTION) return emptyList()
+            val list = cuts.toMutableList()
+            val sel = selection
+            if (sel != null) {
+                if (activeCutIndex in list.indices) {
+                    list[activeCutIndex] = sel
+                } else {
+                    list.add(sel)
+                }
+            }
+            return list
+        }
+
     val exportedDurationMs: Long
         get() {
             val range = selection ?: return 0L
             return when (trimMode) {
                 TrimMode.KEEP_SELECTION -> range.durationMs
-                TrimMode.REMOVE_SELECTION -> (durationMs - range.durationMs).coerceAtLeast(0L)
+                TrimMode.REMOVE_SELECTION -> {
+                    val allCuts = activeCuts
+                    if (allCuts.isEmpty()) {
+                        (durationMs - range.durationMs).coerceAtLeast(0L)
+                    } else {
+                        computeKeptSegments(durationMs, allCuts).sumOf { it.durationMs }
+                    }
+                }
             }
         }
 }
@@ -292,6 +317,82 @@ class EditorViewModel : ViewModel() {
         }
         setEnd(parsed, recordUndo = true)
         return _uiState.value.endError == null
+    }
+
+    fun addCut() {
+        recordUndoSnapshot()
+        _uiState.update { current ->
+            val sel = current.selection ?: return@update current
+            val newCuts = current.cuts.toMutableList()
+            if (current.activeCutIndex in newCuts.indices) {
+                newCuts[current.activeCutIndex] = sel
+            } else {
+                newCuts.add(sel)
+            }
+            val dur = current.durationMs
+            val nextStart = (sel.endMs + 2_000L).coerceIn(0L, (dur - 2_000L).coerceAtLeast(0L))
+            val nextEnd = (nextStart + 5_000L).coerceAtMost(dur)
+            val nextSel = if (nextEnd > nextStart) TrimSelection(nextStart, nextEnd) else defaultMiddleSelection(dur)
+            val nextIdx = newCuts.size
+
+            current.copy(
+                cuts = newCuts,
+                activeCutIndex = nextIdx,
+                selection = nextSel,
+                startError = null,
+                endError = null
+            )
+        }
+    }
+
+    fun selectCut(index: Int) {
+        _uiState.update { current ->
+            if (index !in current.cuts.indices) current
+            else {
+                current.copy(
+                    activeCutIndex = index,
+                    selection = current.cuts[index],
+                    startError = null,
+                    endError = null
+                )
+            }
+        }
+    }
+
+    fun removeCutAt(index: Int) {
+        recordUndoSnapshot()
+        _uiState.update { current ->
+            val newCuts = current.cuts.toMutableList()
+            if (index in newCuts.indices) {
+                newCuts.removeAt(index)
+            }
+            val nextIdx = (newCuts.size - 1).coerceAtLeast(0)
+            val nextSel = if (newCuts.isNotEmpty()) {
+                newCuts[nextIdx.coerceIn(newCuts.indices)]
+            } else {
+                defaultMiddleSelection(current.durationMs)
+            }
+            current.copy(
+                cuts = newCuts,
+                activeCutIndex = nextIdx,
+                selection = nextSel,
+                startError = null,
+                endError = null
+            )
+        }
+    }
+
+    fun clearAllCuts() {
+        recordUndoSnapshot()
+        _uiState.update { current ->
+            current.copy(
+                cuts = emptyList(),
+                activeCutIndex = 0,
+                selection = defaultMiddleSelection(current.durationMs),
+                startError = null,
+                endError = null
+            )
+        }
     }
 
     companion object {

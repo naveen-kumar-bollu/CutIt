@@ -16,6 +16,8 @@ import com.cutit.videocutter.domain.model.MediaStreamType
 import com.cutit.videocutter.domain.model.OutputContainer
 import com.cutit.videocutter.domain.model.ResolutionPreset
 import com.cutit.videocutter.domain.model.TrimMode
+import com.cutit.videocutter.domain.model.TrimSelection
+import com.cutit.videocutter.domain.model.computeKeptSegments
 import com.cutit.videocutter.domain.model.isCopyCompatibleWith
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -194,17 +196,25 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
             require(hasVideo) { "Select a video stream to export" }
         }
 
-        val isCutMiddle = request.trimMode == TrimMode.REMOVE_SELECTION &&
-            effectiveStartMs > EDGE_EPSILON_MS &&
-            sourceDurationMs > 0L &&
-            effectiveEndMs < sourceDurationMs - EDGE_EPSILON_MS
-
-        if (request.trimMode == TrimMode.REMOVE_SELECTION) {
-            require(sourceDurationMs > 0L) { "Cannot cut out a middle section without a known video duration" }
-            require(!(effectiveStartMs <= EDGE_EPSILON_MS && effectiveEndMs >= sourceDurationMs - EDGE_EPSILON_MS)) {
-                "Removing the entire video leaves nothing to export. Adjust IN or OUT."
-            }
+        val cutsList = if (request.cuts.isNotEmpty()) {
+            request.cuts
+        } else if (request.trimMode == TrimMode.REMOVE_SELECTION) {
+            listOf(request.selection)
+        } else {
+            emptyList()
         }
+
+        val keptSegments = if (cutsList.isNotEmpty()) {
+            computeKeptSegments(sourceDurationMs, cutsList)
+        } else {
+            listOf(request.selection)
+        }
+
+        require(keptSegments.isNotEmpty()) {
+            "Removing all video sections leaves nothing to export. Adjust your cuts."
+        }
+
+        val isMultiSegment = keptSegments.size > 1
 
         // Only re-encode when the user explicitly selects Precision mode or a scaled resolution.
         val needsReencode = request.mode == ExportMode.PRECISION ||
@@ -224,14 +234,12 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         }
 
         try {
-            if (isCutMiddle && !needsReencode) {
-                // 100% lossless stream-copy Cut Out Middle via two temp segments + concat demuxer.
-                exportCutMiddleLossless(
+            if (isMultiSegment && !needsReencode) {
+                // Lossless stream-copy multi-segment stitch via temp segments + concat demuxer.
+                exportMultiSegmentLossless(
                     request = request,
                     selectedStreams = selectedStreams,
-                    effectiveStartMs = effectiveStartMs,
-                    effectiveEndMs = effectiveEndMs,
-                    sourceDurationMs = sourceDurationMs,
+                    keptSegments = keptSegments,
                     isAudioOnly = isAudioOnly,
                     hasAudio = hasAudio,
                     onProgress = { fraction, processedMs, speed ->
@@ -243,38 +251,42 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                 val output = FFmpegKitConfig.getSafParameterForWrite(appContext, Uri.parse(request.outputUri))
                 check(input.isNotBlank() && output.isNotBlank()) { "Could not access the selected input or output document" }
 
+                val totalKeptDurationMs = keptSegments.sumOf { it.durationMs }.coerceAtLeast(1L)
                 val targetProgressDurationMs: Long
                 val args = buildList {
                     addAll(listOf("-hide_banner", "-nostdin", "-y"))
 
-                    if (isCutMiddle) {
-                        // Precision / scaled Cut Out Middle using filter_complex.
-                        targetProgressDurationMs = (sourceDurationMs - effectiveDurationMs).coerceAtLeast(1L)
+                    if (isMultiSegment) {
+                        // Precision / scaled multi-segment cut using filter_complex.
+                        targetProgressDurationMs = totalKeptDurationMs
                         addAll(listOf("-i", input))
 
                         val videoStream = selectedStreams.firstOrNull { it.type == MediaStreamType.VIDEO }
                         val audioStream = selectedStreams.firstOrNull { it.type == MediaStreamType.AUDIO }
-                        val startSec = seconds(effectiveStartMs)
-                        val endSec = seconds(effectiveEndMs)
                         val videoFilters = buildVideoFilterChain(request.rotationDegrees, request.resolutionPreset)
 
                         val filterComplex = buildString {
+                            keptSegments.forEachIndexed { i, seg ->
+                                val startSec = seconds(seg.startMs)
+                                val endSec = seconds(seg.endMs)
+                                if (videoStream != null) {
+                                    append("[0:${videoStream.index}]trim=start=$startSec:end=$endSec,setpts=PTS-STARTPTS[v$i];")
+                                }
+                                if (audioStream != null) {
+                                    append("[0:${audioStream.index}]atrim=start=$startSec:end=$endSec,asetpts=PTS-STARTPTS[a$i];")
+                                }
+                            }
                             if (videoStream != null && audioStream != null) {
-                                append("[0:${videoStream.index}]trim=start=0:end=$startSec,setpts=PTS-STARTPTS[v0];")
-                                append("[0:${videoStream.index}]trim=start=$endSec,setpts=PTS-STARTPTS[v1];")
-                                append("[0:${audioStream.index}]atrim=start=0:end=$startSec,asetpts=PTS-STARTPTS[a0];")
-                                append("[0:${audioStream.index}]atrim=start=$endSec,asetpts=PTS-STARTPTS[a1];")
-                                append("[v0][a0][v1][a1]concat=n=2:v=1:a=1[vout_raw][aout]")
+                                keptSegments.indices.forEach { i -> append("[v$i][a$i]") }
+                                append("concat=n=${keptSegments.size}:v=1:a=1[vout_raw][aout]")
                                 if (videoFilters.isNotEmpty()) append(";[vout_raw]${videoFilters}[vout]")
                             } else if (videoStream != null) {
-                                append("[0:${videoStream.index}]trim=start=0:end=$startSec,setpts=PTS-STARTPTS[v0];")
-                                append("[0:${videoStream.index}]trim=start=$endSec,setpts=PTS-STARTPTS[v1];")
-                                append("[v0][v1]concat=n=2:v=1:a=0[vout_raw]")
+                                keptSegments.indices.forEach { i -> append("[v$i]") }
+                                append("concat=n=${keptSegments.size}:v=1:a=0[vout_raw]")
                                 if (videoFilters.isNotEmpty()) append(";[vout_raw]${videoFilters}[vout]")
                             } else if (audioStream != null) {
-                                append("[0:${audioStream.index}]atrim=start=0:end=$startSec,asetpts=PTS-STARTPTS[a0];")
-                                append("[0:${audioStream.index}]atrim=start=$endSec,asetpts=PTS-STARTPTS[a1];")
-                                append("[a0][a1]concat=n=2:v=0:a=1[aout]")
+                                keptSegments.indices.forEach { i -> append("[a$i]") }
+                                append("concat=n=${keptSegments.size}:v=0:a=1[aout]")
                             }
                         }
 
@@ -291,14 +303,9 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                             add("-an")
                         }
                     } else {
-                        val (rangeStartMs, rangeDurMs) = when {
-                            request.trimMode == TrimMode.REMOVE_SELECTION && effectiveStartMs <= EDGE_EPSILON_MS ->
-                                effectiveEndMs to (sourceDurationMs - effectiveEndMs).coerceAtLeast(1L)
-                            request.trimMode == TrimMode.REMOVE_SELECTION ->
-                                0L to effectiveStartMs.coerceAtLeast(1L)
-                            else ->
-                                effectiveStartMs to effectiveDurationMs
-                        }
+                        val singleSeg = keptSegments.first()
+                        val rangeStartMs = singleSeg.startMs
+                        val rangeDurMs = singleSeg.durationMs.coerceAtLeast(1L)
                         targetProgressDurationMs = rangeDurMs
 
                         if (!needsReencode) {
@@ -355,12 +362,10 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         awaitClose { }
     }
 
-    private suspend fun exportCutMiddleLossless(
+    private suspend fun exportMultiSegmentLossless(
         request: ExportRequest,
         selectedStreams: List<MediaStream>,
-        effectiveStartMs: Long,
-        effectiveEndMs: Long,
-        sourceDurationMs: Long,
+        keptSegments: List<TrimSelection>,
         isAudioOnly: Boolean,
         hasAudio: Boolean,
         onProgress: (Float, Long, String?) -> Unit
@@ -368,52 +373,38 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         val tempDir = File(appContext.cacheDir, "cutit_concat_${UUID.randomUUID()}").apply { mkdirs() }
         try {
             val ext = request.outputContainer.extension
-            val part0 = File(tempDir, "part0.$ext")
-            val part1 = File(tempDir, "part1.$ext")
             val listFile = File(tempDir, "list.txt")
+            val totalKeptDurationMs = keptSegments.sumOf { it.durationMs }.coerceAtLeast(1L)
+            var accumulatedProcessedMs = 0L
 
-            val part0Duration = effectiveStartMs.coerceAtLeast(1L)
-            val part1Duration = (sourceDurationMs - effectiveEndMs).coerceAtLeast(1L)
-            val totalDuration = (part0Duration + part1Duration).coerceAtLeast(1L)
+            val partFiles = mutableListOf<File>()
+            val segmentWeight = 0.85f / keptSegments.size
 
-            // Segment 1: [0 .. effectiveStartMs] (0% - 45%)
-            val input0 = FFmpegKitConfig.getSafParameterForRead(appContext, Uri.parse(request.inputUri))
-            check(input0.isNotBlank()) { "Could not access input document" }
-            val args0 = buildList {
-                addAll(listOf("-hide_banner", "-nostdin", "-y"))
-                addAll(listOf("-ss", "0.000", "-i", input0, "-t", seconds(part0Duration)))
-                selectedStreams.sortedBy { it.index }.forEach { addAll(listOf("-map", "0:${it.index}")) }
-                if (isAudioOnly) add("-vn")
-                if (!hasAudio) add("-an")
-                addAll(listOf("-c", "copy", "-avoid_negative_ts", "make_zero"))
-                addAll(listOf("-f", request.outputContainer.ffmpegFormat, part0.absolutePath))
-            }.toTypedArray()
-            runFfmpegCommand(args0) { processedMs, speed ->
-                val frac = (processedMs.toFloat() / part0Duration).coerceIn(0f, 1f) * 0.45f
-                onProgress(frac, processedMs, speed)
+            for ((index, segment) in keptSegments.withIndex()) {
+                val partFile = File(tempDir, "part$index.$ext")
+                partFiles.add(partFile)
+                val inputParam = FFmpegKitConfig.getSafParameterForRead(appContext, Uri.parse(request.inputUri))
+                check(inputParam.isNotBlank()) { "Could not access input document" }
+                val segArgs = buildList {
+                    addAll(listOf("-hide_banner", "-nostdin", "-y"))
+                    addAll(listOf("-ss", seconds(segment.startMs), "-i", inputParam, "-t", seconds(segment.durationMs)))
+                    selectedStreams.sortedBy { it.index }.forEach { addAll(listOf("-map", "0:${it.index}")) }
+                    if (isAudioOnly) add("-vn")
+                    if (!hasAudio) add("-an")
+                    addAll(listOf("-c", "copy", "-avoid_negative_ts", "make_zero"))
+                    addAll(listOf("-f", request.outputContainer.ffmpegFormat, partFile.absolutePath))
+                }.toTypedArray()
+
+                runFfmpegCommand(segArgs) { processedMs, speed ->
+                    val curProgress = (index * segmentWeight) + (processedMs.toFloat() / segment.durationMs.coerceAtLeast(1L)).coerceIn(0f, 1f) * segmentWeight
+                    onProgress(curProgress.coerceIn(0f, 0.85f), accumulatedProcessedMs + processedMs, speed)
+                }
+                accumulatedProcessedMs += segment.durationMs
             }
 
-            // Segment 2: [effectiveEndMs .. sourceEnd] (45% - 85%)
-            val input1 = FFmpegKitConfig.getSafParameterForRead(appContext, Uri.parse(request.inputUri))
-            check(input1.isNotBlank()) { "Could not access input document" }
-            val args1 = buildList {
-                addAll(listOf("-hide_banner", "-nostdin", "-y"))
-                addAll(listOf("-ss", seconds(effectiveEndMs), "-i", input1))
-                selectedStreams.sortedBy { it.index }.forEach { addAll(listOf("-map", "0:${it.index}")) }
-                if (isAudioOnly) add("-vn")
-                if (!hasAudio) add("-an")
-                addAll(listOf("-c", "copy", "-avoid_negative_ts", "make_zero"))
-                addAll(listOf("-f", request.outputContainer.ffmpegFormat, part1.absolutePath))
-            }.toTypedArray()
-            runFfmpegCommand(args1) { processedMs, speed ->
-                val frac = 0.45f + (processedMs.toFloat() / part1Duration).coerceIn(0f, 1f) * 0.40f
-                onProgress(frac, part0Duration + processedMs, speed)
-            }
-
-            // Step 3: Concat demuxer stream-copy stitch (85% - 100%)
             fun escapeForConcat(path: String): String = path.replace("'", "'\\''")
             listFile.writeText(
-                "file '${escapeForConcat(part0.absolutePath)}'\nfile '${escapeForConcat(part1.absolutePath)}'\n"
+                partFiles.joinToString("\n") { "file '${escapeForConcat(it.absolutePath)}'" } + "\n"
             )
             val output = FFmpegKitConfig.getSafParameterForWrite(appContext, Uri.parse(request.outputUri))
             check(output.isNotBlank()) { "Could not access output document" }
@@ -431,7 +422,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                 addAll(listOf("-f", request.outputContainer.ffmpegFormat, output))
             }.toTypedArray()
             runFfmpegCommand(concatArgs) { processedMs, speed ->
-                val frac = 0.85f + (processedMs.toFloat() / totalDuration).coerceIn(0f, 1f) * 0.15f
+                val frac = 0.85f + (processedMs.toFloat() / totalKeptDurationMs).coerceIn(0f, 1f) * 0.15f
                 onProgress(frac.coerceIn(0f, 0.99f), processedMs, speed)
             }
         } finally {

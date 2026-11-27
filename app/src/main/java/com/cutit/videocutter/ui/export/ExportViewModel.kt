@@ -310,7 +310,8 @@ class ExportViewModel(
         outputUri: Uri,
         trimMode: TrimMode,
         exportDurationMs: Long,
-        outputDisplayName: String? = null
+        outputDisplayName: String? = null,
+        cuts: List<TrimSelection> = emptyList()
     ) {
         val current = _uiState.value
         val input = sourceUri ?: return
@@ -332,6 +333,7 @@ class ExportViewModel(
             mode = current.selectedMode,
             selectedStreamIndexes = current.selectedStreamIndexes,
             trimMode = trimMode,
+            cuts = cuts,
             rotationDegrees = current.rotationDegrees,
             resolutionPreset = current.resolutionPreset,
             outputDisplayName = outputDisplayName

@@ -50,6 +50,7 @@ fun ClipRangeControl(
     selection: TrimSelection,
     playheadMs: Long,
     trimMode: TrimMode = TrimMode.KEEP_SELECTION,
+    cuts: List<TrimSelection> = emptyList(),
     windowStartMs: Long = 0L,
     windowEndMs: Long = durationMs,
     zoomLevel: Float = 1f,
@@ -272,20 +273,16 @@ fun ClipRangeControl(
                 drawRect(color = keepColor, topLeft = Offset(startX, trackRect.top), size = Size((endX - startX).coerceAtLeast(2f), railThickness))
                 drawRect(color = keepColor, topLeft = Offset(startX, trackRect.bottom - railThickness), size = Size((endX - startX).coerceAtLeast(2f), railThickness))
             } else {
-                val railThickness = 3.dp.toPx()
-                if (startX > trackRect.left) {
-                    drawRect(color = keepColor, topLeft = Offset(trackRect.left, trackRect.top), size = Size(startX - trackRect.left, railThickness))
-                    drawRect(color = keepColor, topLeft = Offset(trackRect.left, trackRect.bottom - railThickness), size = Size(startX - trackRect.left, railThickness))
+                val displayCuts = if (cuts.isNotEmpty()) cuts else listOf(selection)
+                for (cut in displayCuts) {
+                    val cStartX = xAt(cut.startMs).coerceIn(trackRect.left, trackRect.right)
+                    val cEndX = xAt(cut.endMs).coerceIn(trackRect.left, trackRect.right)
+                    drawRect(
+                        color = removeColor.copy(alpha = 0.55f),
+                        topLeft = Offset(cStartX, trackRect.top),
+                        size = Size((cEndX - cStartX).coerceAtLeast(2f), trackRect.height)
+                    )
                 }
-                if (endX < trackRect.right) {
-                    drawRect(color = keepColor, topLeft = Offset(endX, trackRect.top), size = Size(trackRect.right - endX, railThickness))
-                    drawRect(color = keepColor, topLeft = Offset(endX, trackRect.bottom - railThickness), size = Size(trackRect.right - endX, railThickness))
-                }
-                drawRect(
-                    color = removeColor.copy(alpha = 0.48f),
-                    topLeft = Offset(startX, trackRect.top),
-                    size = Size((endX - startX).coerceAtLeast(2f), trackRect.height)
-                )
             }
         }
 

@@ -55,6 +55,7 @@ data class ExportRequest(
     val mode: ExportMode,
     val selectedStreamIndexes: Set<Int>,
     val trimMode: TrimMode = TrimMode.KEEP_SELECTION,
+    val cuts: List<TrimSelection> = emptyList(),
     val rotationDegrees: Int = 0,
     val resolutionPreset: ResolutionPreset = ResolutionPreset.ORIGINAL,
     val outputDisplayName: String? = null

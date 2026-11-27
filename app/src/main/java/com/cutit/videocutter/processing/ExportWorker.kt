@@ -122,6 +122,15 @@ class ExportWorker(
             ?.let { runCatching { ResolutionPreset.valueOf(it) }.getOrNull() }
             ?: ResolutionPreset.ORIGINAL
         val outputName = inputData.getString(KEY_OUTPUT_NAME)
+        val cutsRaw = inputData.getString(KEY_CUTS)
+        val cuts = cutsRaw.orEmpty().split(';').mapNotNull { pair ->
+            val parts = pair.split(',')
+            if (parts.size == 2) {
+                val s = parts[0].toLongOrNull()
+                val e = parts[1].toLongOrNull()
+                if (s != null && e != null && e > s) TrimSelection(s, e) else null
+            } else null
+        }
         val indexes = inputData.getString(KEY_STREAMS).orEmpty().split(',')
             .mapNotNull(String::toIntOrNull).toSet()
         require(indexes.isNotEmpty()) { "No streams selected" }
@@ -133,6 +142,7 @@ class ExportWorker(
             mode = mode,
             selectedStreamIndexes = indexes,
             trimMode = trimMode,
+            cuts = cuts,
             rotationDegrees = rotationDegrees,
             resolutionPreset = resolutionPreset,
             outputDisplayName = outputName
@@ -212,6 +222,7 @@ class ExportWorker(
         const val KEY_OUTPUT_NAME = "output_name"
         const val KEY_EXPORT_DURATION = "export_duration_ms"
         const val KEY_STREAMS = "streams"
+        const val KEY_CUTS = "cuts"
         const val KEY_PROGRESS = "progress"
         const val KEY_STATUS = "status"
         const val KEY_ERROR = "error"
@@ -231,7 +242,8 @@ class ExportWorker(
             KEY_RESOLUTION to request.resolutionPreset.name,
             KEY_OUTPUT_NAME to request.outputDisplayName,
             KEY_EXPORT_DURATION to exportDurationMs,
-            KEY_STREAMS to request.selectedStreamIndexes.sorted().joinToString(",")
+            KEY_STREAMS to request.selectedStreamIndexes.sorted().joinToString(","),
+            KEY_CUTS to request.cuts.joinToString(";") { "${it.startMs},${it.endMs}" }
         )
     }
 }

@@ -83,6 +83,7 @@ import com.cutit.videocutter.data.repository.ExportHistoryItem
 import com.cutit.videocutter.data.repository.ExportHistoryRepository
 import com.cutit.videocutter.domain.model.OutputContainer
 import com.cutit.videocutter.domain.model.TrimMode
+import com.cutit.videocutter.domain.model.TrimSelection
 import com.cutit.videocutter.domain.timecode.Timecode
 import com.cutit.videocutter.media.engine.FfmpegVideoEngine
 import com.cutit.videocutter.ui.components.ClipRangeControl
@@ -181,7 +182,8 @@ fun HomeScreen(
                 outputUri = uri,
                 trimMode = editorState.trimMode,
                 exportDurationMs = editorState.exportedDurationMs,
-                outputDisplayName = pendingOutputName
+                outputDisplayName = pendingOutputName,
+                cuts = editorState.activeCuts
             )
         }
         pendingOutputName = null
@@ -226,7 +228,8 @@ fun HomeScreen(
                     outputUri = directUri,
                     trimMode = editorState.trimMode,
                     exportDurationMs = editorState.exportedDurationMs,
-                    outputDisplayName = filename
+                    outputDisplayName = filename,
+                    cuts = editorState.activeCuts
                 )
             } else {
                 // Gracefully fall back to SAF file picker if MediaStore insert fails.
@@ -323,20 +326,31 @@ fun HomeScreen(
                     modifier = Modifier.weight(1f)
                 )
             } else {
-                Column(
-                    modifier = Modifier.weight(1f).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    EmptyPreview(onClick = { picker.launch(arrayOf("video/*")) })
-                    RecentExports(
-                        items = exportState.history,
-                        onOpen = { item -> openExportedMedia(context, item) },
-                        onShare = { item -> shareExportedMedia(context, item) },
-                        onCancel = exportViewModel::cancelHistoryExport,
-                        onRemove = exportViewModel::removeHistoryItem,
-                        onClearFinished = exportViewModel::clearFinishedHistory
-                    )
-                    PrivacyFooter()
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        EmptyPreview(onClick = { picker.launch(arrayOf("video/*")) })
+                        FeatureHighlights()
+                        RecentExports(
+                            items = exportState.history,
+                            onOpen = { item -> openExportedMedia(context, item) },
+                            onShare = { item -> shareExportedMedia(context, item) },
+                            onCancel = exportViewModel::cancelHistoryExport,
+                            onRemove = exportViewModel::removeHistoryItem,
+                            onClearFinished = exportViewModel::clearFinishedHistory
+                        )
+                        PrivacyFooter()
+                    }
                 }
             }
         }
@@ -481,40 +495,41 @@ private fun EmptyPreview(onClick: () -> Unit) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(24.dp))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, CutItSurfaceVariant)
+        shape = RoundedCornerShape(24.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.5.dp, CutItAccent.copy(alpha = 0.35f))
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 28.dp),
+                .padding(horizontal = 24.dp, vertical = 32.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             Surface(
-                modifier = Modifier.size(60.dp),
-                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier.size(72.dp),
+                shape = CircleShape,
                 color = CutItAccentContainer,
-                border = BorderStroke(1.dp, CutItAccent.copy(alpha = 0.30f))
+                border = BorderStroke(1.5.dp, CutItAccent.copy(alpha = 0.5f))
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text("▶", style = MaterialTheme.typography.headlineSmall, color = CutItAccent)
+                    Text("🎬", style = MaterialTheme.typography.headlineMedium)
                 }
             }
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    "Select a video",
-                    style = MaterialTheme.typography.titleLarge,
-                    textAlign = TextAlign.Center
+                    "Select a Video to Cut",
+                    style = MaterialTheme.typography.headlineSmall,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    "Lossless trimming · Stays on device",
+                    "Lossless trimming · 100% stays on your device",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center
@@ -522,13 +537,98 @@ private fun EmptyPreview(onClick: () -> Unit) {
             }
             Button(
                 onClick = onClick,
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = CutItAccent, contentColor = CutItOnAccent),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 13.dp),
-                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp)
             ) {
-                Text("Open video", style = MaterialTheme.typography.labelLarge)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("📂", style = MaterialTheme.typography.titleMedium)
+                    Text("Open Video File", style = MaterialTheme.typography.titleMedium)
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun FeatureHighlights() {
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Text(
+            "KEY FEATURES",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            letterSpacing = 1.2.sp,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            FeatureCard(
+                icon = "⚡",
+                title = "Lossless Speed",
+                desc = "Instant trim without re-encoding quality loss",
+                modifier = Modifier.weight(1f)
+            )
+            FeatureCard(
+                icon = "🔒",
+                title = "100% Private",
+                desc = "Zero cloud upload, runs fully on device",
+                modifier = Modifier.weight(1f)
+            )
+            FeatureCard(
+                icon = "🎞️",
+                title = "Multi-Format",
+                desc = "MP4, MKV, MOV, WEBM & M4A exports",
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun FeatureCard(
+    icon: String,
+    title: String,
+    desc: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(icon, style = MaterialTheme.typography.titleMedium)
+            Text(
+                title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                desc,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 11.sp,
+                lineHeight = 14.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -654,22 +754,20 @@ private fun VideoWorkspace(
                         editorViewModel.setPlayhead(position.coerceIn(selectedRange.startMs, selectedRange.endMs))
                     }
                 } else {
-                    // Nothing left to play if the entire video is marked for removal: pause cleanly instead of seeking in a loop.
-                    if (selectedRange.startMs <= 0L && selectedRange.endMs >= durationMs) {
-                        player.pause()
-                        editorViewModel.setPlayhead(0L)
-                    } else if (position in selectedRange.startMs until selectedRange.endMs) {
-                        if (selectedRange.endMs < durationMs) {
+                    val cutsList = editorState.activeCuts
+                    val currentCut = cutsList.firstOrNull { position >= it.startMs && position < it.endMs }
+                    if (currentCut != null) {
+                        if (currentCut.endMs < durationMs) {
                             player.setSeekParameters(SeekParameters.EXACT)
-                            player.seekTo(selectedRange.endMs)
-                            editorViewModel.setPlayhead(selectedRange.endMs)
-                        } else if (loop && selectedRange.startMs > 0L) {
+                            player.seekTo(currentCut.endMs)
+                            editorViewModel.setPlayhead(currentCut.endMs)
+                        } else if (loop) {
                             player.setSeekParameters(SeekParameters.EXACT)
                             player.seekTo(0L)
                             editorViewModel.setPlayhead(0L)
                         } else {
                             player.pause()
-                            editorViewModel.setPlayhead(selectedRange.startMs)
+                            editorViewModel.setPlayhead(currentCut.startMs)
                         }
                     } else if (durationMs > 0L && position >= durationMs - 60L && loop) {
                         val restart = if (selectedRange.startMs == 0L) selectedRange.endMs else 0L
@@ -874,7 +972,7 @@ private fun VideoWorkspace(
         // 2. COMPACT TRANSPORT BAR
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             FilledTonalButton(
@@ -915,7 +1013,7 @@ private fun VideoWorkspace(
             OutlinedButton(
                 onClick = editorViewModel::toggleLooping,
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 border = BorderStroke(1.dp, if (editorState.isLooping) CutItAccent else CutItSurfaceVariant)
             ) {
                 Text(
@@ -928,7 +1026,7 @@ private fun VideoWorkspace(
             OutlinedButton(
                 onClick = editorViewModel::cyclePlaybackSpeed,
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
             ) {
                 val speedLabel = if (editorState.playbackSpeed == 1f) "1x" else "${editorState.playbackSpeed}x"
                 Text(speedLabel, style = MaterialTheme.typography.labelMedium, maxLines = 1)
@@ -936,7 +1034,7 @@ private fun VideoWorkspace(
             OutlinedButton(
                 onClick = editorViewModel::toggleMutePreview,
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                 border = BorderStroke(1.dp, if (editorState.isMutedPreview) MaterialTheme.colorScheme.error else CutItSurfaceVariant)
             ) {
                 Text(
@@ -950,13 +1048,13 @@ private fun VideoWorkspace(
                 onClick = { previewEndingOrSplice() },
                 enabled = selection != null,
                 shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                modifier = Modifier.weight(1f)
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
             ) {
                 Text(
                     if (editorState.trimMode == TrimMode.KEEP_SELECTION) "End 2s" else "Splice",
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
         }
@@ -986,7 +1084,7 @@ private fun VideoWorkspace(
                         FilterChip(
                             selected = editorState.trimMode == TrimMode.REMOVE_SELECTION,
                             onClick = { editorViewModel.setTrimMode(TrimMode.REMOVE_SELECTION) },
-                            label = { Text("Cut out middle") }
+                            label = { Text("Cut out") }
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1006,60 +1104,13 @@ private fun VideoWorkspace(
                     }
                 }
 
-                // Output duration + Timeline Zoom
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        if (editorState.trimMode == TrimMode.KEEP_SELECTION) {
-                            "Keep ${Timecode.formatCompact(editorState.exportedDurationMs)}"
-                        } else {
-                            "Remove ${Timecode.formatCompact(selection.durationMs)} · Keep ${Timecode.formatCompact(editorState.exportedDurationMs)}"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = CutItAccent
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (editorState.zoomLevel > 1.01f) {
-                            OutlinedButton(
-                                onClick = { editorViewModel.panWindow(-((editorState.effectiveWindowEndMs - editorState.windowStartMs) / 3L)) },
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) { Text("‹", style = MaterialTheme.typography.labelLarge) }
-                            OutlinedButton(
-                                onClick = { editorViewModel.panWindow((editorState.effectiveWindowEndMs - editorState.windowStartMs) / 3L) },
-                                shape = RoundedCornerShape(8.dp),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                            ) { Text("›", style = MaterialTheme.typography.labelLarge) }
-                        }
-                        OutlinedButton(
-                            onClick = editorViewModel::zoomOut,
-                            enabled = editorState.zoomLevel > 1.01f,
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) { Text("−", style = MaterialTheme.typography.labelLarge) }
-                        Text(
-                            String.format(Locale.ROOT, "%.0fx", editorState.zoomLevel),
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 2.dp)
-                        )
-                        OutlinedButton(
-                            onClick = editorViewModel::zoomIn,
-                            enabled = editorState.zoomLevel < 16f,
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                        ) { Text("+", style = MaterialTheme.typography.labelLarge) }
-                    }
-                }
-
                 // Filmstrip Timeline with Keyframe Ticks & Haptic Snap
                 ClipRangeControl(
                     durationMs = durationMs,
                     selection = selection,
                     playheadMs = editorState.playheadMs,
                     trimMode = editorState.trimMode,
+                    cuts = editorState.activeCuts,
                     windowStartMs = editorState.windowStartMs,
                     windowEndMs = editorState.effectiveWindowEndMs,
                     zoomLevel = editorState.zoomLevel,
@@ -1102,6 +1153,19 @@ private fun VideoWorkspace(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                         modifier = Modifier.weight(1f)
                     ) { Text("Next frame ›", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+                }
+
+                // Parts to Remove Card (displayed above Fine controls)
+                if (editorState.trimMode == TrimMode.REMOVE_SELECTION) {
+                    PartsToRemoveCard(
+                        cuts = editorState.cuts,
+                        selection = selection,
+                        activeCutIndex = editorState.activeCutIndex,
+                        onAddCut = editorViewModel::addCut,
+                        onSelectCut = editorViewModel::selectCut,
+                        onRemoveCut = editorViewModel::removeCutAt,
+                        onClearCuts = editorViewModel::clearAllCuts
+                    )
                 }
 
                 // Clean Collapsible Fine Controls (Nudges + Exact Timestamps + Tappable Frames)
@@ -1215,6 +1279,7 @@ private fun VideoWorkspace(
                                     exportedDurationMs = editorState.exportedDurationMs,
                                     startError = editorState.startError,
                                     endError = editorState.endError,
+                                    cuts = editorState.cuts,
                                     onCommitStart = editorViewModel::commitStartTimecode,
                                     onCommitEnd = editorViewModel::commitEndTimecode
                                 )
@@ -1384,4 +1449,99 @@ private fun ThumbnailStrip(
 private fun formatStepLabel(stepMs: Long): String = when {
     stepMs < 1_000L -> String.format(Locale.ROOT, "%.1fs", stepMs / 1_000.0)
     else -> "${stepMs / 1_000L}s"
+}
+
+@Composable
+private fun PartsToRemoveCard(
+    cuts: List<TrimSelection>,
+    selection: TrimSelection,
+    activeCutIndex: Int,
+    onAddCut: () -> Unit,
+    onSelectCut: (Int) -> Unit,
+    onRemoveCut: (Int) -> Unit,
+    onClearCuts: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Parts to Remove (${cuts.size.coerceAtLeast(1)})",
+                    style = MaterialTheme.typography.titleSmall
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (cuts.isNotEmpty()) {
+                        TextButton(
+                            onClick = onClearCuts,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("Clear all", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    FilledTonalButton(
+                        onClick = onAddCut,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text("+ Add Cut", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+
+            val allCuts = if (cuts.isNotEmpty()) cuts else listOf(selection)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                allCuts.forEachIndexed { idx, cut ->
+                    val isSelected = (idx == activeCutIndex) || (cuts.isEmpty() && idx == 0)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (isSelected) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(
+                            1.dp,
+                            if (isSelected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier.clickable { onSelectCut(idx) }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                "Cut #${idx + 1}: ${Timecode.formatCompact(cut.startMs)} – ${Timecode.formatCompact(cut.endMs)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isSelected) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+                            )
+                            if (cuts.size > 1) {
+                                Text(
+                                    "×",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.clickable { onRemoveCut(idx) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -1,17 +1,25 @@
 package com.cutit.videocutter.ui.editor
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,6 +49,7 @@ fun TrimEditor(
     exportedDurationMs: Long,
     startError: String?,
     endError: String?,
+    cuts: List<TrimSelection> = emptyList(),
     onCommitStart: (String) -> Boolean,
     onCommitEnd: (String) -> Boolean,
     modifier: Modifier = Modifier
@@ -129,10 +138,12 @@ fun TrimEditor(
                 })
             )
         }
+
+        val totalRemovedMs = if (trimMode == TrimMode.REMOVE_SELECTION && cuts.isNotEmpty()) cuts.sumOf { it.durationMs } else selection.durationMs
         val summary = if (trimMode == TrimMode.KEEP_SELECTION) {
             "Output duration · ${Timecode.format(exportedDurationMs)}"
         } else {
-            "Removing ${Timecode.formatCompact(selection.durationMs)}  ·  Output ${Timecode.format(exportedDurationMs)}"
+            "Removing ${Timecode.formatCompact(totalRemovedMs)} total  ·  Output ${Timecode.format(exportedDurationMs)}"
         }
         Text(
             summary,
