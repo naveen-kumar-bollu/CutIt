@@ -384,10 +384,27 @@ private fun shareExportedMedia(context: android.content.Context, item: ExportHis
 
 @Composable
 private fun PrivacyFooter() {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.Center) {
-        Text("PRIVATE BY DESIGN", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.3.sp)
-        Text("  ·  ", color = CutItAccent)
-        Text("ALL PROCESSING STAYS ON DEVICE", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, letterSpacing = 1.0.sp)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            "PRIVATE BY DESIGN",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            letterSpacing = 1.3.sp,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            "ALL PROCESSING STAYS ON DEVICE",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            letterSpacing = 1.0.sp,
+            textAlign = TextAlign.Center
+        )
     }
 }
 
@@ -560,38 +577,30 @@ private fun EmptyPreview(onClick: () -> Unit) {
 private fun FeatureHighlights() {
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
             "KEY FEATURES",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             letterSpacing = 1.2.sp,
-            modifier = Modifier.padding(start = 4.dp)
+            modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
         )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            FeatureCard(
-                icon = "⚡",
-                title = "Lossless Speed",
-                desc = "Instant trim without re-encoding quality loss",
-                modifier = Modifier.weight(1f)
-            )
-            FeatureCard(
-                icon = "🔒",
-                title = "100% Private",
-                desc = "Zero cloud upload, runs fully on device",
-                modifier = Modifier.weight(1f)
-            )
-            FeatureCard(
-                icon = "🎞️",
-                title = "Multi-Format",
-                desc = "MP4, MKV, MOV, WEBM & M4A exports",
-                modifier = Modifier.weight(1f)
-            )
-        }
+        FeatureCard(
+            icon = "⚡",
+            title = "Lossless Speed",
+            desc = "Instant trim without re-encoding quality loss"
+        )
+        FeatureCard(
+            icon = "🔒",
+            title = "100% Private",
+            desc = "Zero cloud upload, runs fully on device"
+        )
+        FeatureCard(
+            icon = "🎞️",
+            title = "Multi-Format",
+            desc = "MP4, MKV, MOV, WEBM & M4A exports"
+        )
     }
 }
 
@@ -603,32 +612,40 @@ private fun FeatureCard(
     modifier: Modifier = Modifier
 ) {
     Surface(
-        modifier = modifier,
+        modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
     ) {
-        Column(
-            modifier = Modifier.padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text(icon, style = MaterialTheme.typography.titleMedium)
-            Text(
-                title,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                desc,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 11.sp,
-                lineHeight = 14.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
+            Surface(
+                modifier = Modifier.size(42.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = CutItAccentContainer.copy(alpha = 0.6f)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(icon, style = MaterialTheme.typography.titleMedium)
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    desc,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }
