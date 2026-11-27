@@ -106,15 +106,31 @@ class EditorViewModel : ViewModel() {
         }
     }
 
+    private fun defaultMiddleSelection(durationMs: Long): TrimSelection {
+        if (durationMs < 4L) return TrimSelection(0L, durationMs)
+        val start = (durationMs * 0.35).roundToLong().coerceIn(1L, (durationMs - 2L).coerceAtLeast(1L))
+        val end = (durationMs * 0.65).roundToLong().coerceIn(start + 1L, (durationMs - 1L).coerceAtLeast(start + 1L))
+        return TrimSelection(start, end)
+    }
+
     fun resetSelection() {
         recordUndoSnapshot()
         _uiState.update { current ->
             if (current.durationMs <= 0L) current
             else {
-                val full = TrimSelection(0L, current.durationMs)
+                val restored = if (current.trimMode == TrimMode.REMOVE_SELECTION) {
+                    defaultMiddleSelection(current.durationMs)
+                } else {
+                    TrimSelection(0L, current.durationMs)
+                }
+                val nextPlayhead = if (current.trimMode == TrimMode.REMOVE_SELECTION) {
+                    0L
+                } else {
+                    clampPlayhead(current.playheadMs, current.durationMs, restored, current.trimMode)
+                }
                 current.copy(
-                    selection = full,
-                    playheadMs = clampPlayhead(current.playheadMs, current.durationMs, full, current.trimMode),
+                    selection = restored,
+                    playheadMs = nextPlayhead,
                     canUndo = undoStack.isNotEmpty(),
                     startError = null,
                     endError = null
@@ -135,9 +151,7 @@ class EditorViewModel : ViewModel() {
                     current.selection.endMs == current.durationMs
                 ) {
                     recordUndoSnapshot()
-                    val start = (current.durationMs * 0.35).roundToLong()
-                    val end = (current.durationMs * 0.65).roundToLong().coerceAtLeast(start + 1L)
-                    TrimSelection(start, end)
+                    defaultMiddleSelection(current.durationMs)
                 } else {
                     current.selection
                 }

@@ -33,6 +33,8 @@ class CutItUnitTest {
     fun timecodeFormatsCompactAndFilename() {
         assertEquals("00:01:30.500", Timecode.format(90_500L))
         assertEquals("01:30.5", Timecode.formatCompact(90_500L))
+        assertEquals("01:30", Timecode.formatSeconds(90_500L))
+        assertEquals("1:02:03", Timecode.formatSeconds(3_723_900L))
         assertEquals("01m30s", Timecode.formatForFilename(90_500L))
         assertEquals("1h02m03s", Timecode.formatForFilename(3_723_000L))
     }
@@ -77,6 +79,11 @@ class CutItUnitTest {
         vm.setTrimMode(TrimMode.REMOVE_SELECTION)
         vm.setStart(20_000L)
         vm.setEnd(50_000L)
+        assertEquals(70_000L, vm.uiState.value.exportedDurationMs)
+
+        vm.resetSelection()
+        assertEquals(35_000L, vm.uiState.value.selection?.startMs)
+        assertEquals(65_000L, vm.uiState.value.selection?.endMs)
         assertEquals(70_000L, vm.uiState.value.exportedDurationMs)
 
         vm.setZoomWindow(4f, 50_000L)

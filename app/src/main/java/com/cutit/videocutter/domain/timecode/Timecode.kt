@@ -35,6 +35,20 @@ object Timecode {
         }
     }
 
+    /** Clean whole-second duration/position without milliseconds (e.g. "01:23" or "1:02:03"). */
+    fun formatSeconds(milliseconds: Long): String {
+        val safeMs = milliseconds.coerceAtLeast(0L)
+        val totalSeconds = safeMs / 1_000L
+        val hours = totalSeconds / 3_600L
+        val minutes = (totalSeconds / 60L) % 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) {
+            String.format(Locale.ROOT, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.ROOT, "%02d:%02d", minutes, seconds)
+        }
+    }
+
     /** Safe timestamp token for filenames (e.g. "01m25s" or "1h02m03s"). */
     fun formatForFilename(milliseconds: Long): String {
         val safeMs = milliseconds.coerceAtLeast(0L)

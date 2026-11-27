@@ -572,12 +572,29 @@ private fun VideoWorkspace(
     }
 
     LaunchedEffect(player, editorState.selection?.startMs, durationMs) {
-        val startMs = editorState.selection?.startMs ?: return@LaunchedEffect
+        val range = editorState.selection ?: return@LaunchedEffect
         if (durationMs <= 0L) return@LaunchedEffect
         val resumePlayback = player.isPlaying
+        if (editorState.trimMode == TrimMode.REMOVE_SELECTION) {
+            if (range.startMs <= 0L && range.endMs >= durationMs) {
+                player.pause()
+                player.setSeekParameters(SeekParameters.EXACT)
+                player.seekTo(0L)
+                editorViewModel.setPlayhead(0L)
+                return@LaunchedEffect
+            }
+            if (resumePlayback) {
+                val safeTarget = if (range.startMs > 0L) 0L else range.endMs.coerceAtMost((durationMs - 1L).coerceAtLeast(0L))
+                player.setSeekParameters(SeekParameters.EXACT)
+                player.seekTo(safeTarget)
+                editorViewModel.setPlayhead(safeTarget)
+                player.play()
+                return@LaunchedEffect
+            }
+        }
         player.setSeekParameters(SeekParameters.EXACT)
-        player.seekTo(startMs.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L)))
-        editorViewModel.setPlayhead(startMs)
+        player.seekTo(range.startMs.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L)))
+        editorViewModel.setPlayhead(range.startMs)
         if (resumePlayback) player.play()
     }
 
@@ -616,12 +633,17 @@ private fun VideoWorkspace(
                         editorViewModel.setPlayhead(position.coerceIn(selectedRange.startMs, selectedRange.endMs))
                     }
                 } else {
-                    if (position in selectedRange.startMs until selectedRange.endMs) {
+                    // Nothing left to play if the entire video is marked for removal: pause cleanly instead of seeking in a loop.
+                    if (selectedRange.startMs <= 0L && selectedRange.endMs >= durationMs) {
+                        player.pause()
+                        editorViewModel.setPlayhead(0L)
+                    } else if (position in selectedRange.startMs until selectedRange.endMs) {
                         if (selectedRange.endMs < durationMs) {
                             player.setSeekParameters(SeekParameters.EXACT)
                             player.seekTo(selectedRange.endMs)
                             editorViewModel.setPlayhead(selectedRange.endMs)
-                        } else if (loop) {
+                        } else if (loop && selectedRange.startMs > 0L) {
+                            player.setSeekParameters(SeekParameters.EXACT)
                             player.seekTo(0L)
                             editorViewModel.setPlayhead(0L)
                         } else {
@@ -630,8 +652,13 @@ private fun VideoWorkspace(
                         }
                     } else if (durationMs > 0L && position >= durationMs - 60L && loop) {
                         val restart = if (selectedRange.startMs == 0L) selectedRange.endMs else 0L
-                        player.seekTo(restart.coerceIn(0L, durationMs))
-                        editorViewModel.setPlayhead(restart)
+                        if (restart < durationMs) {
+                            player.setSeekParameters(SeekParameters.EXACT)
+                            player.seekTo(restart.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L)))
+                            editorViewModel.setPlayhead(restart)
+                        } else {
+                            player.pause()
+                        }
                     } else {
                         editorViewModel.setPlayhead(position)
                     }
@@ -772,13 +799,24 @@ private fun VideoWorkspace(
                             scaleY = fitScale
                         },
                     factory = { viewContext ->
-                        TextureView(viewContext).also { tv -> player.setVideoTextureView(tv) }
+                        TextureView(viewContext).also { tv ->
+                            tv.tag = player
+                            player.setVideoTextureView(tv)
+                        }
                     },
-                    update = { tv -> player.setVideoTextureView(tv) },
-                    onRelease = { tv -> player.clearVideoTextureView(tv) }
+                    update = { tv ->
+                        if (tv.tag !== player) {
+                            tv.tag = player
+                            player.setVideoTextureView(tv)
+                        }
+                    },
+                    onRelease = { tv ->
+                        tv.tag = null
+                        player.clearVideoTextureView(tv)
+                    }
                 )
             }
-            // Playhead timecode pill
+            // Playhead timecode pill (whole seconds only, no milliseconds)
             Surface(
                 Modifier.align(Alignment.TopStart).padding(10.dp),
                 shape = CircleShape,
@@ -787,7 +825,7 @@ private fun VideoWorkspace(
             ) {
                 val rotTag = if (userRotation != 0) "  ·  ↻$userRotation°" else ""
                 Text(
-                    "${Timecode.formatCompact(editorState.playheadMs)} / ${Timecode.formatCompact(durationMs)}$rotTag",
+                    "${Timecode.formatSeconds(editorState.playheadMs)} / ${Timecode.formatSeconds(durationMs)}$rotTag",
                     Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     style = MaterialTheme.typography.labelMedium,
                     color = CutItLime
@@ -822,8 +860,8 @@ private fun VideoWorkspace(
                 onClick = {
                     if (player.isPlaying) {
                         player.pause()
-                    } else {
-                        if (selection != null && editorState.trimMode == TrimMode.KEEP_SELECTION) {
+                    } else if (selection != null) {
+                        if (editorState.trimMode == TrimMode.KEEP_SELECTION) {
                             val resumeTarget = if (editorState.playheadMs >= selection.endMs - 50L || editorState.playheadMs < selection.startMs) {
                                 selection.startMs
                             } else {
@@ -832,8 +870,18 @@ private fun VideoWorkspace(
                             player.setSeekParameters(SeekParameters.EXACT)
                             player.seekTo(resumeTarget.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L)))
                             editorViewModel.setPlayhead(resumeTarget)
+                            player.play()
+                        } else if (selection.startMs > 0L || selection.endMs < durationMs) {
+                            val resumeTarget = if (editorState.playheadMs in selection.startMs until selection.endMs) {
+                                if (selection.endMs < durationMs) selection.endMs else 0L
+                            } else {
+                                editorState.playheadMs
+                            }
+                            player.setSeekParameters(SeekParameters.EXACT)
+                            player.seekTo(resumeTarget.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L)))
+                            editorViewModel.setPlayhead(resumeTarget)
+                            player.play()
                         }
-                        player.play()
                     }
                 },
                 enabled = selection != null,
