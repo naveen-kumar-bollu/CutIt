@@ -202,6 +202,7 @@ fun SourceMetadata(state: VideoMetadataUiState, playbackState: String) {
 @Composable
 fun ThumbnailStrip(
     state: VideoMetadataUiState,
+    thumbnails: List<com.cutit.videocutter.media.metadata.VideoThumbnail> = state.thumbnails,
     onThumbnailTap: (Long) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -214,7 +215,7 @@ fun ThumbnailStrip(
             Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            state.thumbnails.forEach { thumbnail ->
+            thumbnails.forEach { thumbnail ->
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(4.dp),

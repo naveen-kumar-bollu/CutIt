@@ -51,6 +51,61 @@ data class MediaAnalysis(
     val sourceContainer: OutputContainer? = null
 )
 
+enum class CropAspectRatio(val label: String, val ratio: Float? = null) {
+    FREE("Free", null),
+    RATIO_1_1("1:1", 1.0f),
+    RATIO_9_16("9:16", 9f / 16f),
+    RATIO_16_9("16:9", 16f / 9f),
+    RATIO_4_3("4:3", 4f / 3f)
+}
+
+data class CropRect(
+    val leftFrac: Float = 0f,
+    val topFrac: Float = 0f,
+    val rightFrac: Float = 1f,
+    val bottomFrac: Float = 1f,
+    val preset: CropAspectRatio = CropAspectRatio.FREE
+) {
+    val isDefault: Boolean
+        get() = leftFrac <= 0.001f && topFrac <= 0.001f && rightFrac >= 0.999f && bottomFrac >= 0.999f
+
+    val widthFrac: Float get() = (rightFrac - leftFrac).coerceIn(0.05f, 1.0f)
+    val heightFrac: Float get() = (bottomFrac - topFrac).coerceIn(0.05f, 1.0f)
+}
+
+enum class CanvasAspectRatio(val label: String, val ratio: Float? = null) {
+    ORIGINAL("Original", null),
+    RATIO_1_1("1:1 Square", 1.0f),
+    RATIO_9_16("9:16 Portrait", 9f / 16f),
+    RATIO_16_9("16:9 Landscape", 16f / 9f),
+    RATIO_4_3("4:3 Standard", 4f / 3f)
+}
+
+enum class ExternalAudioMode(val label: String) {
+    OVERLAY_MIX("Mix audio"),
+    REPLACE_ORIGINAL("Replace")
+}
+
+data class ExternalAudioTrack(
+    val uri: String,
+    val displayName: String = "External Audio",
+    val durationMs: Long = 0L,
+    val startMs: Long = 0L,
+    val endMs: Long = 0L,
+    val volumeRatio: Float = 1.0f,
+    val mode: ExternalAudioMode = ExternalAudioMode.OVERLAY_MIX
+) {
+    val trimmedDurationMs: Long
+        get() = if (endMs > startMs) endMs - startMs else durationMs
+}
+
+data class ExtraClipItem(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val uri: String,
+    val displayName: String = "Clip",
+    val durationMs: Long = 0L
+)
+
 data class ExportRequest(
     val inputUri: String,
     val outputUri: String,
@@ -65,7 +120,13 @@ data class ExportRequest(
     val outputDisplayName: String? = null,
     val fadeInSeconds: Float = 0f,
     val fadeOutSeconds: Float = 0f,
-    val volumeBoostRatio: Float = 1.0f
+    val volumeBoostRatio: Float = 1.0f,
+    val cropRect: CropRect? = null,
+    val canvasAspectRatio: CanvasAspectRatio = CanvasAspectRatio.ORIGINAL,
+    val playbackSpeed: Float = 1.0f,
+    val isReversed: Boolean = false,
+    val externalAudio: ExternalAudioTrack? = null,
+    val extraInputUris: List<String> = emptyList()
 )
 
 sealed interface ExportEvent {

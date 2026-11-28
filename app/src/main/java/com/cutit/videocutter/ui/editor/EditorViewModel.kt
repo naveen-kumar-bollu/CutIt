@@ -1,6 +1,12 @@
 package com.cutit.videocutter.ui.editor
 
 import androidx.lifecycle.ViewModel
+import com.cutit.videocutter.domain.model.CanvasAspectRatio
+import com.cutit.videocutter.domain.model.CropAspectRatio
+import com.cutit.videocutter.domain.model.CropRect
+import com.cutit.videocutter.domain.model.ExternalAudioMode
+import com.cutit.videocutter.domain.model.ExternalAudioTrack
+import com.cutit.videocutter.domain.model.ExtraClipItem
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
 import com.cutit.videocutter.domain.model.computeKeptSegments
@@ -27,7 +33,13 @@ data class EditorUiState(
     val windowEndMs: Long = 0L,
     val canUndo: Boolean = false,
     val startError: String? = null,
-    val endError: String? = null
+    val endError: String? = null,
+    val cropRect: CropRect? = null,
+    val canvasAspectRatio: CanvasAspectRatio = CanvasAspectRatio.ORIGINAL,
+    val exportPlaybackSpeed: Float = 1.0f,
+    val isReversed: Boolean = false,
+    val externalAudio: ExternalAudioTrack? = null,
+    val extraClips: List<ExtraClipItem> = emptyList()
 ) {
     val effectiveWindowEndMs: Long
         get() = if (windowEndMs > windowStartMs) windowEndMs else durationMs
@@ -50,7 +62,7 @@ data class EditorUiState(
     val exportedDurationMs: Long
         get() {
             val range = selection ?: return 0L
-            return when (trimMode) {
+            val baseMs = when (trimMode) {
                 TrimMode.KEEP_SELECTION -> range.durationMs
                 TrimMode.REMOVE_SELECTION -> {
                     val allCuts = activeCuts
@@ -61,6 +73,7 @@ data class EditorUiState(
                     }
                 }
             }
+            return if (exportPlaybackSpeed > 0f) (baseMs / exportPlaybackSpeed).toLong() else baseMs
         }
 }
 
@@ -391,6 +404,125 @@ class EditorViewModel : ViewModel() {
                 selection = defaultMiddleSelection(current.durationMs),
                 startError = null,
                 endError = null
+            )
+        }
+    }
+
+    fun setCropRect(cropRect: CropRect?) {
+        _uiState.update { it.copy(cropRect = cropRect) }
+    }
+
+    fun setCropAspectRatioPreset(preset: CropAspectRatio) {
+        _uiState.update { current ->
+            val ratio = preset.ratio
+            if (ratio == null) {
+                current.copy(cropRect = CropRect(0f, 0f, 1f, 1f, preset))
+            } else {
+                val left = 0f
+                val top = 0f
+                val w = if (ratio <= 1.0f) ratio else 1.0f
+                val h = if (ratio > 1.0f) 1.0f / ratio else 1.0f
+                current.copy(cropRect = CropRect(left, top, left + w, top + h, preset))
+            }
+        }
+    }
+
+    fun setCanvasAspectRatio(canvasRatio: CanvasAspectRatio) {
+        _uiState.update { it.copy(canvasAspectRatio = canvasRatio) }
+    }
+
+    fun setExportPlaybackSpeed(speed: Float) {
+        _uiState.update { it.copy(exportPlaybackSpeed = speed.coerceIn(0.25f, 4.0f)) }
+    }
+
+    fun toggleReversed() {
+        _uiState.update { it.copy(isReversed = !it.isReversed) }
+    }
+
+    fun setExternalAudio(audio: ExternalAudioTrack?) {
+        _uiState.update { it.copy(externalAudio = audio) }
+    }
+
+    fun updateExternalAudioTrim(startMs: Long, endMs: Long) {
+        _uiState.update { current ->
+            val ext = current.externalAudio ?: return@update current
+            current.copy(externalAudio = ext.copy(startMs = startMs, endMs = endMs))
+        }
+    }
+
+    fun updateExternalAudioVolume(volumeRatio: Float) {
+        _uiState.update { current ->
+            val ext = current.externalAudio ?: return@update current
+            current.copy(externalAudio = ext.copy(volumeRatio = volumeRatio.coerceIn(0f, 2f)))
+        }
+    }
+
+    fun setExternalAudioMode(mode: ExternalAudioMode) {
+        _uiState.update { current ->
+            val ext = current.externalAudio ?: return@update current
+            current.copy(externalAudio = ext.copy(mode = mode))
+        }
+    }
+
+    fun addExtraClip(clip: ExtraClipItem) {
+        _uiState.update { current ->
+            val updatedClips = current.extraClips + clip
+            val primaryDurationMs = (current.durationMs - current.extraClips.sumOf { it.durationMs })
+                .coerceAtLeast(0L)
+            val newTotalMs = primaryDurationMs + updatedClips.sumOf { it.durationMs }
+            current.copy(
+                durationMs = newTotalMs.coerceAtLeast(1L),
+                extraClips = updatedClips,
+                selection = TrimSelection(0L, newTotalMs.coerceAtLeast(1L)),
+                windowEndMs = newTotalMs
+            )
+        }
+    }
+
+    fun removeExtraClip(id: String) {
+        _uiState.update { current ->
+            val updatedClips = current.extraClips.filterNot { it.id == id }
+            val primaryDurationMs = (current.durationMs - current.extraClips.sumOf { it.durationMs })
+                .coerceAtLeast(0L)
+            val newTotalMs = primaryDurationMs + updatedClips.sumOf { it.durationMs }
+            current.copy(
+                durationMs = newTotalMs.coerceAtLeast(1L),
+                extraClips = updatedClips,
+                selection = TrimSelection(0L, newTotalMs.coerceAtLeast(1L)),
+                windowEndMs = newTotalMs
+            )
+        }
+    }
+
+    /** Replaces the merge tail when its first clip is promoted to the primary source. */
+    fun setExtraClipsAfterPrimaryPromotion(clips: List<ExtraClipItem>) {
+        undoStack.clear()
+        _uiState.update { current ->
+            current.copy(
+                extraClips = clips,
+                durationMs = 0L,
+                playheadMs = 0L,
+                selection = null,
+                cuts = emptyList(),
+                activeCutIndex = 0,
+                windowStartMs = 0L,
+                windowEndMs = 0L,
+                canUndo = false,
+                startError = null,
+                endError = null
+            )
+        }
+    }
+
+    fun clearExtraClips() {
+        _uiState.update { current ->
+            val newTotalMs = (current.durationMs - current.extraClips.sumOf { it.durationMs })
+                .coerceAtLeast(1L)
+            current.copy(
+                durationMs = newTotalMs,
+                extraClips = emptyList(),
+                selection = TrimSelection(0L, newTotalMs.coerceAtLeast(1L)),
+                windowEndMs = newTotalMs
             )
         }
     }

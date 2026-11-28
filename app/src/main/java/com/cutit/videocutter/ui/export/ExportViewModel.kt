@@ -346,7 +346,13 @@ class ExportViewModel(
         trimMode: TrimMode,
         exportDurationMs: Long,
         outputDisplayName: String? = null,
-        cuts: List<TrimSelection> = emptyList()
+        cuts: List<TrimSelection> = emptyList(),
+        cropRect: com.cutit.videocutter.domain.model.CropRect? = null,
+        canvasAspectRatio: com.cutit.videocutter.domain.model.CanvasAspectRatio = com.cutit.videocutter.domain.model.CanvasAspectRatio.ORIGINAL,
+        playbackSpeed: Float = 1.0f,
+        isReversed: Boolean = false,
+        externalAudio: com.cutit.videocutter.domain.model.ExternalAudioTrack? = null,
+        extraInputUris: List<String> = emptyList()
     ) {
         val current = _uiState.value
         val input = sourceUri ?: return
@@ -374,7 +380,13 @@ class ExportViewModel(
             outputDisplayName = outputDisplayName,
             fadeInSeconds = current.fadeInSeconds,
             fadeOutSeconds = current.fadeOutSeconds,
-            volumeBoostRatio = current.volumeBoostRatio
+            volumeBoostRatio = current.volumeBoostRatio,
+            cropRect = cropRect,
+            canvasAspectRatio = canvasAspectRatio,
+            playbackSpeed = playbackSpeed,
+            isReversed = isReversed,
+            externalAudio = externalAudio,
+            extraInputUris = extraInputUris
         )
         val work = OneTimeWorkRequestBuilder<ExportWorker>()
             .setInputData(ExportWorker.inputData(request, exportDurationMs))

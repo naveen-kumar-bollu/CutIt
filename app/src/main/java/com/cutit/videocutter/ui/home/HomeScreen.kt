@@ -90,6 +90,7 @@ import com.cutit.videocutter.data.repository.DefaultVideoMetadataRepository
 import com.cutit.videocutter.data.repository.ExportHistoryItem
 import com.cutit.videocutter.data.repository.ExportHistoryRepository
 import com.cutit.videocutter.domain.model.OutputContainer
+import com.cutit.videocutter.domain.model.ExtraClipItem
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
 import com.cutit.videocutter.domain.timecode.Timecode
@@ -122,6 +123,7 @@ fun HomeScreen(
 ) {
     val context = LocalContext.current
     var videoUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var promotedMergeTail by remember { mutableStateOf<List<ExtraClipItem>?>(null) }
     var pendingOutputContainer by remember { mutableStateOf<OutputContainer?>(null) }
     var pendingUseDirectSave by remember { mutableStateOf(false) }
     var pendingOutputName by remember { mutableStateOf<String?>(null) }
@@ -153,6 +155,10 @@ fun HomeScreen(
     LaunchedEffect(videoUri) {
         if (videoUri != null) {
             editorViewModel.resetForMedia()
+            promotedMergeTail?.let { remainingClips ->
+                editorViewModel.setExtraClipsAfterPrimaryPromotion(remainingClips)
+                promotedMergeTail = null
+            }
             metadataViewModel.load(videoUri!!)
             exportViewModel.load(videoUri!!)
         }
@@ -191,7 +197,13 @@ fun HomeScreen(
                 trimMode = editorState.trimMode,
                 exportDurationMs = editorState.exportedDurationMs,
                 outputDisplayName = pendingOutputName,
-                cuts = editorState.activeCuts
+                cuts = editorState.activeCuts,
+                cropRect = editorState.cropRect,
+                canvasAspectRatio = editorState.canvasAspectRatio,
+                playbackSpeed = editorState.exportPlaybackSpeed,
+                isReversed = editorState.isReversed,
+                externalAudio = editorState.externalAudio,
+                extraInputUris = editorState.extraClips.map { it.uri }
             )
         }
         pendingOutputName = null
@@ -245,7 +257,13 @@ fun HomeScreen(
                     trimMode = editorState.trimMode,
                     exportDurationMs = editorState.exportedDurationMs,
                     outputDisplayName = filename,
-                    cuts = editorState.activeCuts
+                    cuts = editorState.activeCuts,
+                    cropRect = editorState.cropRect,
+                    canvasAspectRatio = editorState.canvasAspectRatio,
+                    playbackSpeed = editorState.exportPlaybackSpeed,
+                    isReversed = editorState.isReversed,
+                    externalAudio = editorState.externalAudio,
+                    extraInputUris = editorState.extraClips.map { it.uri }
                 )
             } else {
                 // Gracefully fall back to SAF file picker if MediaStore insert fails.
@@ -372,6 +390,14 @@ fun HomeScreen(
                         onChooseOutput = { container -> requestExport(container, directSave = false) },
                         onOpenExport = { item -> openExportedMedia(context, item) },
                         onShareExport = { item -> shareExportedMedia(context, item) },
+                        onRemovePrimaryClip = {
+                            val clips = editorState.extraClips
+                            val nextPrimary = clips.firstOrNull()
+                            if (nextPrimary != null) {
+                                promotedMergeTail = clips.drop(1)
+                                videoUri = Uri.parse(nextPrimary.uri)
+                            }
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {

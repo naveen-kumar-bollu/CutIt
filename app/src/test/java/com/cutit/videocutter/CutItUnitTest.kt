@@ -138,4 +138,92 @@ class CutItUnitTest {
         assertFalse(opus.isCopyCompatibleWith(OutputContainer.M4A))
         assertFalse(h264.isCopyCompatibleWith(OutputContainer.M4A))
     }
+
+    @Test
+    fun cropRectCalculatesFractionsAndPreset() {
+        val defaultCrop = com.cutit.videocutter.domain.model.CropRect()
+        assertTrue(defaultCrop.isDefault)
+
+        val customCrop = com.cutit.videocutter.domain.model.CropRect(
+            leftFrac = 0.1f,
+            topFrac = 0.2f,
+            rightFrac = 0.9f,
+            bottomFrac = 0.8f,
+            preset = com.cutit.videocutter.domain.model.CropAspectRatio.RATIO_16_9
+        )
+        assertFalse(customCrop.isDefault)
+        assertEquals(0.8f, customCrop.widthFrac, 0.001f)
+        assertEquals(0.6f, customCrop.heightFrac, 0.001f)
+        assertEquals(com.cutit.videocutter.domain.model.CropAspectRatio.RATIO_16_9, customCrop.preset)
+    }
+
+    @Test
+    fun speedAndReverseAndExtraClipsAdjustExportedDuration() {
+        val vm = EditorViewModel()
+        vm.setDuration(30_000L)
+
+        // 2.0x speed cuts 30s to 15s
+        vm.setExportPlaybackSpeed(2.0f)
+        assertEquals(15_000L, vm.uiState.value.exportedDurationMs)
+
+        // Adding a 10s extra clip -> total 40s @ 2x = 20s
+        vm.addExtraClip(com.cutit.videocutter.domain.model.ExtraClipItem(uri = "file://clip2.mp4", durationMs = 10_000L))
+        assertEquals(20_000L, vm.uiState.value.exportedDurationMs)
+
+        // Reverse toggle preserves duration
+        vm.toggleReversed()
+        assertTrue(vm.uiState.value.isReversed)
+        assertEquals(20_000L, vm.uiState.value.exportedDurationMs)
+    }
+
+    @Test
+    fun externalAudioTrackCalculatesTrimmedDuration() {
+        val track = com.cutit.videocutter.domain.model.ExternalAudioTrack(
+            uri = "content://audio/bgm.mp3",
+            displayName = "BGM",
+            durationMs = 120_000L,
+            startMs = 10_000L,
+            endMs = 40_000L,
+            volumeRatio = 1.2f,
+            mode = com.cutit.videocutter.domain.model.ExternalAudioMode.REPLACE_ORIGINAL
+        )
+        assertEquals(30_000L, track.trimmedDurationMs)
+        assertEquals(com.cutit.videocutter.domain.model.ExternalAudioMode.REPLACE_ORIGINAL, track.mode)
+        assertEquals(1.2f, track.volumeRatio, 0.001f)
+    }
+
+    @Test
+    fun exportWorkerInputDataSerializesAndReadsAllNewFields() {
+        val request = com.cutit.videocutter.domain.model.ExportRequest(
+            inputUri = "content://media/video.mp4",
+            outputUri = "content://media/out.mp4",
+            selection = com.cutit.videocutter.domain.model.TrimSelection(0L, 10_000L),
+            outputContainer = OutputContainer.MP4,
+            mode = ExportMode.PRECISION,
+            selectedStreamIndexes = setOf(0, 1),
+            cropRect = com.cutit.videocutter.domain.model.CropRect(0.1f, 0.1f, 0.9f, 0.9f),
+            canvasAspectRatio = com.cutit.videocutter.domain.model.CanvasAspectRatio.RATIO_9_16,
+            playbackSpeed = 1.5f,
+            isReversed = true,
+            externalAudio = com.cutit.videocutter.domain.model.ExternalAudioTrack(
+                uri = "content://audio/bgm.mp3",
+                displayName = "Song",
+                durationMs = 60_000L,
+                startMs = 5_000L,
+                endMs = 25_000L,
+                volumeRatio = 0.8f,
+                mode = com.cutit.videocutter.domain.model.ExternalAudioMode.OVERLAY_MIX
+            ),
+            extraInputUris = listOf("content://media/extra1.mp4", "content://media/extra2.mp4")
+        )
+
+        val inputData = com.cutit.videocutter.processing.ExportWorker.inputData(request, 10_000L)
+        assertEquals("content://media/video.mp4", inputData.getString(com.cutit.videocutter.processing.ExportWorker.KEY_INPUT))
+        assertEquals(0.1f, inputData.getFloat(com.cutit.videocutter.processing.ExportWorker.KEY_CROP_LEFT, 0f), 0.001f)
+        assertEquals("RATIO_9_16", inputData.getString(com.cutit.videocutter.processing.ExportWorker.KEY_CANVAS_RATIO))
+        assertEquals(1.5f, inputData.getFloat(com.cutit.videocutter.processing.ExportWorker.KEY_PLAYBACK_SPEED, 1f), 0.001f)
+        assertTrue(inputData.getBoolean(com.cutit.videocutter.processing.ExportWorker.KEY_IS_REVERSED, false))
+        assertEquals("content://audio/bgm.mp3", inputData.getString(com.cutit.videocutter.processing.ExportWorker.KEY_EXT_AUDIO_URI))
+        assertEquals("content://media/extra1.mp4;content://media/extra2.mp4", inputData.getString(com.cutit.videocutter.processing.ExportWorker.KEY_EXTRA_INPUTS))
+    }
 }

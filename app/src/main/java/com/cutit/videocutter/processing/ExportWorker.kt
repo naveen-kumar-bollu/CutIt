@@ -135,6 +135,50 @@ class ExportWorker(
         val fadeIn = inputData.getFloat(KEY_FADE_IN, 0f)
         val fadeOut = inputData.getFloat(KEY_FADE_OUT, 0f)
         val volumeBoost = inputData.getFloat(KEY_VOLUME_BOOST, 1.0f)
+
+        val cropLeft = inputData.getFloat(KEY_CROP_LEFT, -1f)
+        val cropTop = inputData.getFloat(KEY_CROP_TOP, -1f)
+        val cropRight = inputData.getFloat(KEY_CROP_RIGHT, -1f)
+        val cropBottom = inputData.getFloat(KEY_CROP_BOTTOM, -1f)
+        val cropPreset = inputData.getString(KEY_CROP_PRESET)
+            ?.let { runCatching { com.cutit.videocutter.domain.model.CropAspectRatio.valueOf(it) }.getOrNull() }
+            ?: com.cutit.videocutter.domain.model.CropAspectRatio.FREE
+        val cropRect = if (cropLeft >= 0f && cropTop >= 0f && cropRight > cropLeft && cropBottom > cropTop) {
+            com.cutit.videocutter.domain.model.CropRect(cropLeft, cropTop, cropRight, cropBottom, cropPreset)
+        } else null
+
+        val canvasRatio = inputData.getString(KEY_CANVAS_RATIO)
+            ?.let { runCatching { com.cutit.videocutter.domain.model.CanvasAspectRatio.valueOf(it) }.getOrNull() }
+            ?: com.cutit.videocutter.domain.model.CanvasAspectRatio.ORIGINAL
+
+        val speed = inputData.getFloat(KEY_PLAYBACK_SPEED, 1.0f)
+        val isReversed = inputData.getBoolean(KEY_IS_REVERSED, false)
+
+        val extAudioUri = inputData.getString(KEY_EXT_AUDIO_URI)
+        val extAudioName = inputData.getString(KEY_EXT_AUDIO_NAME) ?: "External Audio"
+        val extAudioDur = inputData.getLong(KEY_EXT_AUDIO_DUR, 0L)
+        val extAudioStart = inputData.getLong(KEY_EXT_AUDIO_START, 0L)
+        val extAudioEnd = inputData.getLong(KEY_EXT_AUDIO_END, 0L)
+        val extAudioVol = inputData.getFloat(KEY_EXT_AUDIO_VOL, 1.0f)
+        val extAudioMode = inputData.getString(KEY_EXT_AUDIO_MODE)
+            ?.let { runCatching { com.cutit.videocutter.domain.model.ExternalAudioMode.valueOf(it) }.getOrNull() }
+            ?: com.cutit.videocutter.domain.model.ExternalAudioMode.OVERLAY_MIX
+
+        val externalAudio = if (!extAudioUri.isNullOrBlank()) {
+            com.cutit.videocutter.domain.model.ExternalAudioTrack(
+                uri = extAudioUri,
+                displayName = extAudioName,
+                durationMs = extAudioDur,
+                startMs = extAudioStart,
+                endMs = extAudioEnd,
+                volumeRatio = extAudioVol,
+                mode = extAudioMode
+            )
+        } else null
+
+        val extraInputsRaw = inputData.getString(KEY_EXTRA_INPUTS)
+        val extraInputUris = extraInputsRaw.orEmpty().split(';').filter { it.isNotBlank() }
+
         val indexes = inputData.getString(KEY_STREAMS).orEmpty().split(',')
             .mapNotNull(String::toIntOrNull).toSet()
         require(indexes.isNotEmpty()) { "No streams selected" }
@@ -152,7 +196,13 @@ class ExportWorker(
             outputDisplayName = outputName,
             fadeInSeconds = fadeIn,
             fadeOutSeconds = fadeOut,
-            volumeBoostRatio = volumeBoost
+            volumeBoostRatio = volumeBoost,
+            cropRect = cropRect,
+            canvasAspectRatio = canvasRatio,
+            playbackSpeed = speed,
+            isReversed = isReversed,
+            externalAudio = externalAudio,
+            extraInputUris = extraInputUris
         )
     }
 
@@ -235,6 +285,28 @@ class ExportWorker(
         const val KEY_PROGRESS = "progress"
         const val KEY_STATUS = "status"
         const val KEY_ERROR = "error"
+
+        const val KEY_CROP_LEFT = "crop_left"
+        const val KEY_CROP_TOP = "crop_top"
+        const val KEY_CROP_RIGHT = "crop_right"
+        const val KEY_CROP_BOTTOM = "crop_bottom"
+        const val KEY_CROP_PRESET = "crop_preset"
+
+        const val KEY_CANVAS_RATIO = "canvas_ratio"
+
+        const val KEY_PLAYBACK_SPEED = "playback_speed"
+        const val KEY_IS_REVERSED = "is_reversed"
+
+        const val KEY_EXT_AUDIO_URI = "ext_audio_uri"
+        const val KEY_EXT_AUDIO_NAME = "ext_audio_name"
+        const val KEY_EXT_AUDIO_DUR = "ext_audio_dur"
+        const val KEY_EXT_AUDIO_START = "ext_audio_start"
+        const val KEY_EXT_AUDIO_END = "ext_audio_end"
+        const val KEY_EXT_AUDIO_VOL = "ext_audio_vol"
+        const val KEY_EXT_AUDIO_MODE = "ext_audio_mode"
+
+        const val KEY_EXTRA_INPUTS = "extra_inputs"
+
         const val CHANNEL_ID = "cutit_exports"
         private const val NOTIFICATION_ID = 4182
         private const val PROGRESS_THROTTLE_MS = 400L
@@ -255,7 +327,27 @@ class ExportWorker(
             KEY_CUTS to request.cuts.joinToString(";") { "${it.startMs},${it.endMs}" },
             KEY_FADE_IN to request.fadeInSeconds,
             KEY_FADE_OUT to request.fadeOutSeconds,
-            KEY_VOLUME_BOOST to request.volumeBoostRatio
+            KEY_VOLUME_BOOST to request.volumeBoostRatio,
+
+            KEY_CROP_LEFT to (request.cropRect?.leftFrac ?: -1f),
+            KEY_CROP_TOP to (request.cropRect?.topFrac ?: -1f),
+            KEY_CROP_RIGHT to (request.cropRect?.rightFrac ?: -1f),
+            KEY_CROP_BOTTOM to (request.cropRect?.bottomFrac ?: -1f),
+            KEY_CROP_PRESET to (request.cropRect?.preset?.name ?: ""),
+
+            KEY_CANVAS_RATIO to request.canvasAspectRatio.name,
+            KEY_PLAYBACK_SPEED to request.playbackSpeed,
+            KEY_IS_REVERSED to request.isReversed,
+
+            KEY_EXT_AUDIO_URI to (request.externalAudio?.uri ?: ""),
+            KEY_EXT_AUDIO_NAME to (request.externalAudio?.displayName ?: ""),
+            KEY_EXT_AUDIO_DUR to (request.externalAudio?.durationMs ?: 0L),
+            KEY_EXT_AUDIO_START to (request.externalAudio?.startMs ?: 0L),
+            KEY_EXT_AUDIO_END to (request.externalAudio?.endMs ?: 0L),
+            KEY_EXT_AUDIO_VOL to (request.externalAudio?.volumeRatio ?: 1.0f),
+            KEY_EXT_AUDIO_MODE to (request.externalAudio?.mode?.name ?: ""),
+
+            KEY_EXTRA_INPUTS to request.extraInputUris.joinToString(";")
         )
     }
 }
