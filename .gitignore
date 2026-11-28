@@ -13,3 +13,8 @@
 .externalNativeBuild
 .cxx
 local.properties
+keystore.properties
+*.jks
+*.aab
+app_deps.txt
+test.kt

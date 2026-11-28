@@ -305,7 +305,7 @@ fun HistoryDialog(
                     }
                 }
 
-                TabRow(
+                androidx.compose.material3.PrimaryTabRow(
                     selectedTabIndex = selectedTab,
                     containerColor = MaterialTheme.colorScheme.surfaceContainer,
                     contentColor = MaterialTheme.colorScheme.primary

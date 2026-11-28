@@ -56,8 +56,11 @@ object RingtoneHelper {
                     put(MediaStore.Audio.Media.IS_ALARM, target == RingtoneTarget.ALARM)
                     put(MediaStore.Audio.Media.IS_MUSIC, false)
                 }
-                val collection = MediaStore.Audio.Media.getContentUriForPath(fileUri.path ?: "")
-                    ?: MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                val collection = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+                } else {
+                    MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                }
                 context.contentResolver.delete(collection, "${MediaStore.MediaColumns.DATA}=?", arrayOf(fileUri.path))
                 mediaUri = context.contentResolver.insert(collection, values) ?: fileUri
             }
