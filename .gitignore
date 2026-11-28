@@ -18,3 +18,4 @@ keystore.properties
 *.aab
 app_deps.txt
 test.kt
+/.idea

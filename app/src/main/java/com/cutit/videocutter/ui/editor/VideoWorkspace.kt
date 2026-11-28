@@ -193,7 +193,7 @@ fun VideoWorkspace(
     LaunchedEffect(player, editorState.selection?.startMs, durationMs) {
         val range = editorState.selection ?: return@LaunchedEffect
         if (durationMs <= 0L) return@LaunchedEffect
-        val resumePlayback = player.isPlaying
+        val resumePlayback = player.playWhenReady
         if (editorState.trimMode == TrimMode.REMOVE_SELECTION) {
             if (range.startMs <= 0L && range.endMs >= durationMs) {
                 player.pause()
@@ -302,10 +302,15 @@ fun VideoWorkspace(
         if (durationMs <= 0L) return
         val clamped = clampPlayheadForMode(targetMs)
         val playerTarget = clamped.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L))
-        player.pause()
+        val wasPlayWhenReady = player.playWhenReady
         player.setSeekParameters(if (exact) SeekParameters.EXACT else SeekParameters.CLOSEST_SYNC)
         player.seekTo(playerTarget)
         editorViewModel.setPlayhead(clamped)
+        if (wasPlayWhenReady) {
+            player.play()
+        } else {
+            player.pause()
+        }
     }
 
     fun stepFrame(direction: Int) {
@@ -324,7 +329,7 @@ fun VideoWorkspace(
         val range = selection ?: return
         val newStart = (range.startMs + deltaMs).coerceIn(0L, (range.endMs - 1L).coerceAtLeast(0L))
         if (newStart != range.startMs) {
-            val resumePlayback = player.isPlaying
+            val resumePlayback = player.playWhenReady
             player.pause()
             player.setSeekParameters(SeekParameters.EXACT)
             editorViewModel.setStart(newStart, recordUndo = true)
@@ -337,11 +342,13 @@ fun VideoWorkspace(
         val range = selection ?: return
         val newEnd = (range.endMs + deltaMs).coerceIn((range.startMs + 1L).coerceAtMost(durationMs), durationMs)
         if (newEnd != range.endMs) {
+            val resumePlayback = player.playWhenReady
             editorViewModel.setEnd(newEnd, recordUndo = true)
             player.pause()
             player.setSeekParameters(SeekParameters.EXACT)
             player.seekTo((newEnd - 1L).coerceAtLeast(range.startMs))
             editorViewModel.setPlayhead(newEnd)
+            if (resumePlayback) player.play()
         }
     }
 
