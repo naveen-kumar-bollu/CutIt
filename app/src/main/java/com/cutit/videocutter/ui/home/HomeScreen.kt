@@ -429,6 +429,12 @@ fun PrivacyFooter() {
         }) {
             Text("Open Source Licenses", style = MaterialTheme.typography.labelMedium)
         }
+        Text(
+            "v${com.cutit.videocutter.BuildConfig.VERSION_NAME} (${com.cutit.videocutter.BuildConfig.VERSION_CODE})",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+            textAlign = TextAlign.Center
+        )
     }
 }
 

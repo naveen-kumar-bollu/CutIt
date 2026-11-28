@@ -16,6 +16,21 @@ if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
 }
 
+// Load version.properties for production versioning
+val versionPropertiesFile = rootProject.file("version.properties")
+val versionProperties = Properties()
+if (versionPropertiesFile.exists()) {
+    versionProperties.load(FileInputStream(versionPropertiesFile))
+}
+
+val appVersionCode = (project.findProperty("versionCode") as? String)?.toInt()
+    ?: versionProperties.getProperty("VERSION_CODE")?.toInt()
+    ?: 1
+
+val appVersionName = (project.findProperty("versionName") as? String)
+    ?: versionProperties.getProperty("VERSION_NAME")
+    ?: "1.0.0"
+
 android {
     namespace = "com.cutit.videocutter"
     compileSdk = 36
@@ -24,8 +39,8 @@ android {
         applicationId = "com.cutit.videocutter"
         minSdk = 24
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -59,6 +74,7 @@ android {
     }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     packaging {
         jniLibs {
