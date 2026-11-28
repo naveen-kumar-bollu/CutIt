@@ -99,6 +99,7 @@ class ExportWorker(
             saveHistory(ExportHistoryItem.STATUS_CANCELLED, 0, "Export cancelled")
             throw cancelled
         } catch (error: Exception) {
+            com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance().recordException(error)
             deletePartialOutput(outputUri)
             saveHistory(ExportHistoryItem.STATUS_FAILED, 0, error.message ?: "Export failed")
             Result.failure(workDataOf(KEY_ERROR to (error.message ?: "Export failed")))

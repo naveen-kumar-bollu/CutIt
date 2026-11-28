@@ -5,6 +5,8 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     id("com.google.android.gms.oss-licenses-plugin")
+    alias(libs.plugins.google.gms.google.services)
+    alias(libs.plugins.google.firebase.crashlytics)
 }
 
 // Load keystore.properties if available
@@ -95,6 +97,7 @@ dependencies {
     implementation("com.google.android.gms:play-services-oss-licenses:17.1.0") {
         exclude(group = "androidx.appcompat", module = "appcompat")
     }
+    implementation(libs.firebase.crashlytics)
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)
