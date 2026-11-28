@@ -52,6 +52,9 @@ class MainActivity : ComponentActivity() {
         } ?: return null
         runCatching {
             contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }.onFailure {
+            // Temporary ACTION_VIEW intents often won't allow persistable permissions.
+            // Ignore the failure; we can still read it for the life of this Activity.
         }
         return uri
     }

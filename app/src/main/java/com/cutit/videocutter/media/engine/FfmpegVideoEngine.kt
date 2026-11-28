@@ -254,7 +254,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         }
 
         val artworkFile = if (isAudioOnly && request.outputContainer in setOf(OutputContainer.MP3, OutputContainer.M4A)) {
-            extractTempArtworkFile(Uri.parse(request.inputUri))
+            withContext(Dispatchers.IO) { extractTempArtworkFile(Uri.parse(request.inputUri)) }
         } else null
         // FFmpeg's SAF output protocol can leave ISO-BMFF files without a finalized moov atom.
         // Mux to a seekable local file first, validate it, then publish its bytes to SAF.
