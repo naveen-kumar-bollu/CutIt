@@ -51,7 +51,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cutit.videocutter.domain.model.CanvasAspectRatio
-import com.cutit.videocutter.domain.model.CropAspectRatio
 import com.cutit.videocutter.domain.model.CropRect
 import com.cutit.videocutter.domain.model.ExternalAudioMode
 import com.cutit.videocutter.domain.model.ExternalAudioTrack
@@ -161,28 +160,13 @@ private fun CropAndCanvasPanel(
     onToggleVisualCrop: () -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("Crop Aspect Ratio", style = MaterialTheme.typography.titleSmall)
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            CropAspectRatio.entries.forEach { preset ->
-                val isSelected = editorState.cropRect?.preset == preset || (preset == CropAspectRatio.FREE && editorState.cropRect == null)
-                FilterChip(
-                    selected = isSelected,
-                    onClick = { viewModel.setCropAspectRatioPreset(preset) },
-                    label = { Text(preset.label) }
-                )
-            }
-        }
-
         FilledTonalButton(
             onClick = onToggleVisualCrop,
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                if (isCroppingVisually) "Done Cropping Visually ✓" else "✂️ Adjust Crop Visually on Video",
+                if (isCroppingVisually) "Crop editor is open" else "Open crop editor",
                 style = MaterialTheme.typography.labelMedium
             )
         }

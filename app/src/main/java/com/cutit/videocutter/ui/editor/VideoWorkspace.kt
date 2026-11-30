@@ -14,6 +14,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -56,6 +58,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -89,6 +92,7 @@ import com.cutit.videocutter.data.repository.DefaultVideoMetadataRepository
 import com.cutit.videocutter.data.repository.ExportHistoryItem
 import com.cutit.videocutter.data.repository.ExportHistoryRepository
 import com.cutit.videocutter.domain.model.OutputContainer
+import com.cutit.videocutter.domain.model.CropRect
 import com.cutit.videocutter.domain.model.ExternalAudioTrack
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
@@ -149,6 +153,8 @@ fun VideoWorkspace(
     var isPlaying by remember(videoUri) { mutableStateOf(false) }
     var isExpandedPreview by rememberSaveable { mutableStateOf(false) }
     var isCroppingVisually by rememberSaveable { mutableStateOf(false) }
+    var refreshPreviewAfterCrop by remember(videoUri) { mutableStateOf(false) }
+    var resumePreviewAfterCrop by remember(videoUri) { mutableStateOf(false) }
     var showFineControls by rememberSaveable { mutableStateOf(false) }
     val latestPrimaryDurationMs = rememberUpdatedState(metadataState.metadata?.durationMs ?: 0L)
     val latestExtraDurationMs = rememberUpdatedState(editorState.extraClips.sumOf { it.durationMs })
@@ -174,6 +180,17 @@ fun VideoWorkspace(
                 }
 
             })
+        }
+    }
+    var previewTextureView by remember(player) { mutableStateOf<TextureView?>(null) }
+
+    LaunchedEffect(player, isCroppingVisually, previewTextureView) {
+        val preview = previewTextureView ?: return@LaunchedEffect
+        if (isCroppingVisually) {
+            preview.tag = null
+        } else {
+            preview.tag = player
+            player.setVideoTextureView(preview)
         }
     }
 
@@ -324,6 +341,17 @@ fun VideoWorkspace(
             player.seekTo(target)
         }
         editorViewModel.setPlayhead(target)
+    }
+
+    LaunchedEffect(player, isCroppingVisually, previewTextureView, refreshPreviewAfterCrop) {
+        if (isCroppingVisually || !refreshPreviewAfterCrop || previewTextureView == null) return@LaunchedEffect
+        // The attachment effect above runs first. Waiting a frame lets the editor surface
+        // replace the crop dialog's TextureView before seeking to refresh the shown frame.
+        withFrameNanos { }
+        seekTimelineTo(editorState.playheadMs, exact = true)
+        if (resumePreviewAfterCrop) player.play()
+        resumePreviewAfterCrop = false
+        refreshPreviewAfterCrop = false
     }
 
     // Polling can miss ExoPlayer's transition to ENDED on short clips. Handle the
@@ -660,7 +688,13 @@ fun VideoWorkspace(
         val h = meta?.displayHeight?.toFloat()
         if (w != null && h != null && w > 0f && h > 0f) (w / h).coerceIn(0.56f, 2.2f) else 16f / 9f
     }
-    val rotatedContainerAspect = if (userRotation == 90 || userRotation == 270) (1f / videoAspect).coerceIn(0.56f, 2.2f) else videoAspect
+    val previewCrop = editorState.cropRect?.takeUnless { it.isDefault } ?: CropRect()
+    val previewCropAspect = (videoAspect * previewCrop.widthFrac / previewCrop.heightFrac).coerceIn(0.25f, 4f)
+    val rotatedContainerAspect = if (userRotation == 90 || userRotation == 270) {
+        (1f / previewCropAspect).coerceIn(0.25f, 4f)
+    } else {
+        previewCropAspect
+    }
     val maxPreviewHeight = if (isExpandedPreview) 390.dp else 224.dp
 
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -710,43 +744,48 @@ fun VideoWorkspace(
                         .fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
-                    val fitScale = if (userRotation == 90 || userRotation == 270) {
-                        minOf(videoAspect, 1f / videoAspect)
-                    } else 1f
-                    AndroidView(
-                        modifier = Modifier
-                            .aspectRatio(videoAspect)
-                            .graphicsLayer {
-                                rotationZ = userRotation.toFloat()
-                                scaleX = fitScale
-                                scaleY = fitScale
-                            },
-                        factory = { viewContext ->
-                            TextureView(viewContext).also { tv ->
-                                tv.tag = player
-                                player.setVideoTextureView(tv)
-                            }
-                        },
-                        update = { tv ->
-                            if (tv.tag !== player) {
-                                tv.tag = player
-                                player.setVideoTextureView(tv)
-                            }
-                        },
-                        onRelease = { tv ->
-                            tv.tag = null
-                            player.clearVideoTextureView(tv)
+                    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        val isQuarterTurn = userRotation == 90 || userRotation == 270
+                        val sourceViewportWidth = if (isQuarterTurn) maxHeight else maxWidth
+                        val sourceViewportHeight = if (isQuarterTurn) maxWidth else maxHeight
+                        Box(
+                            modifier = Modifier
+                                .requiredSize(sourceViewportWidth, sourceViewportHeight)
+                                .graphicsLayer { rotationZ = userRotation.toFloat() },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AndroidView(
+                                modifier = Modifier.fillMaxSize().graphicsLayer {
+                                    val cropWidth = previewCrop.widthFrac
+                                    val cropHeight = previewCrop.heightFrac
+                                    scaleX = 1f / cropWidth
+                                    scaleY = 1f / cropHeight
+                                    translationX = size.width * (0.5f - (previewCrop.leftFrac + previewCrop.rightFrac) / 2f) / cropWidth
+                                    translationY = size.height * (0.5f - (previewCrop.topFrac + previewCrop.bottomFrac) / 2f) / cropHeight
+                                },
+                                factory = { viewContext ->
+                                    TextureView(viewContext).also { tv ->
+                                        previewTextureView = tv
+                                        tv.tag = player
+                                        player.setVideoTextureView(tv)
+                                    }
+                                },
+                                update = { tv ->
+                                    if (!isCroppingVisually && tv.tag !== player) {
+                                        tv.tag = player
+                                        player.setVideoTextureView(tv)
+                                    }
+                                },
+                                onRelease = { tv ->
+                                    tv.tag = null
+                                    if (previewTextureView === tv) previewTextureView = null
+                                    player.clearVideoTextureView(tv)
+                                }
+                            )
                         }
-                    )
+                    }
                 }
             }
-            if (isCroppingVisually) {
-                com.cutit.videocutter.ui.components.VisualCropOverlay(
-                    cropRect = editorState.cropRect ?: com.cutit.videocutter.domain.model.CropRect(),
-                    onCropChange = { editorViewModel.setCropRect(it) }
-                )
-            }
-
             // Playhead timecode pill (whole seconds only, no milliseconds)
             Surface(
                 Modifier.align(Alignment.TopStart).padding(10.dp),
@@ -1113,7 +1152,7 @@ fun VideoWorkspace(
                     viewModel = editorViewModel,
                     onRemovePrimaryClip = onRemovePrimaryClip,
                     isCroppingVisually = isCroppingVisually,
-                    onToggleVisualCrop = { isCroppingVisually = !isCroppingVisually }
+                    onToggleVisualCrop = { isCroppingVisually = true }
                 )
 
                 // Clean Export Panel (Fast Copy default + one-tap save to Videos/Music + collapsible More options)
@@ -1140,5 +1179,27 @@ fun VideoWorkspace(
 
             PrivacyFooter()
         }
+    }
+
+    if (isCroppingVisually) {
+        CropEditorDialog(
+            player = player,
+            playheadMs = editorState.playheadMs,
+            isPlaying = isPlaying,
+            frameAspectRatio = videoAspect,
+            rotationDegrees = userRotation,
+            initialCropRect = editorState.cropRect,
+            onTogglePlayback = {
+                if (player.isPlaying) player.pause() else player.play()
+            },
+            onDismiss = { isCroppingVisually = false },
+            onApply = { cropRect ->
+                resumePreviewAfterCrop = player.playWhenReady
+                editorViewModel.setCropRect(cropRect)
+                player.pause()
+                refreshPreviewAfterCrop = true
+                isCroppingVisually = false
+            }
+        )
     }
 }

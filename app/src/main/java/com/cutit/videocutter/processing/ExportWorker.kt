@@ -91,7 +91,15 @@ class ExportWorker(
                 }
             }
             if (!completed) throw ExportFailure("Export ended before it completed")
-            com.cutit.videocutter.data.media.MediaStoreOutputHelper.markCompleted(applicationContext, outputUri)
+            check(
+                com.cutit.videocutter.data.media.MediaStoreOutputHelper.markCompleted(
+                    applicationContext,
+                    outputUri,
+                    requestWithDuration.outputContainer
+                )
+            ) {
+                "Export finished, but Android could not publish it in the expected Videos/Music folder"
+            }
             val finalSize = queryFileSize(outputUri)
             saveHistory(ExportHistoryItem.STATUS_COMPLETE, 100, "Export complete", finalSize)
             Result.success(workDataOf(KEY_PROGRESS to 100, KEY_STATUS to "Export complete"))

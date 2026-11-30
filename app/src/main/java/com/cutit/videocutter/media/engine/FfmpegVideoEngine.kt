@@ -339,6 +339,8 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                 val extAudioInput = request.externalAudio?.uri?.let { uriStr ->
                     FFmpegKitConfig.getSafParameterForRead(appContext, Uri.parse(uriStr)).takeIf(String::isNotBlank)
                 }
+                val includeAudioArtwork = isAudioOnly && artworkFile?.isFile == true &&
+                    request.outputContainer in setOf(OutputContainer.MP3, OutputContainer.M4A)
 
                 // The worker's exportDurationMs is already the resulting playback duration
                 // after speed changes. Use it directly so external music cannot extend the
@@ -360,8 +362,12 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                     if (extAudioInput != null) {
                         addAll(listOf("-i", extAudioInput))
                     }
+                    if (includeAudioArtwork) {
+                        addAll(listOf("-i", checkNotNull(artworkFile).absolutePath))
+                    }
 
                     val extAudioInputIndex = 1 + extraInputs.size
+                    val artworkInputIndex = extAudioInputIndex + if (extAudioInput != null) 1 else 0
 
                     if (!needsReencode && !isMultiSegment && extraInputs.isEmpty() && extAudioInput == null) {
                         val singleSeg = keptSegments.first()
@@ -370,9 +376,9 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
 
                         if (isAudioOnly && artworkFile != null && artworkFile.exists()) {
                             addAll(listOf("-ss", seconds(rangeStartMs), "-t", seconds(rangeDurMs)))
-                            addAll(listOf("-i", artworkFile.absolutePath))
                             addAll(listOf("-map", "0:a", "-map", "1:v"))
                             addAll(listOf("-c:a", "copy", "-c:v", "copy", "-disposition:v", "attached_pic"))
+                            addAll(listOf("-metadata:s:v:0", "title=Album cover", "-metadata:s:v:0", "comment=Cover (front)"))
                             if (request.outputContainer == OutputContainer.MP3) {
                                 addAll(listOf("-id3v2_version", "3"))
                             }
@@ -505,7 +511,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                         if (hasVideo && !isAudioOnly) {
                             addAll(listOf("-map", finalVLabel))
                             addAll(videoEncoderArgs(request.outputContainer))
-                        } else {
+                        } else if (!includeAudioArtwork) {
                             add("-vn")
                         }
 
@@ -514,6 +520,13 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                             addAll(audioEncoderArgs(request.outputContainer))
                         } else {
                             add("-an")
+                        }
+                        if (includeAudioArtwork) {
+                            addAll(listOf("-map", "$artworkInputIndex:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic"))
+                            addAll(listOf("-metadata:s:v:0", "title=Album cover", "-metadata:s:v:0", "comment=Cover (front)"))
+                            if (request.outputContainer == OutputContainer.MP3) {
+                                addAll(listOf("-id3v2_version", "3"))
+                            }
                         }
 
                         addAll(listOf("-avoid_negative_ts", "make_zero"))
@@ -614,6 +627,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                     addAll(listOf("-i", artworkFile.absolutePath))
                     addAll(listOf("-map", "0:a", "-map", "1:v"))
                     addAll(listOf("-c:a", "copy", "-c:v", "copy", "-disposition:v", "attached_pic"))
+                    addAll(listOf("-metadata:s:v:0", "title=Album cover", "-metadata:s:v:0", "comment=Cover (front)"))
                     if (request.outputContainer == OutputContainer.MP3) {
                         addAll(listOf("-id3v2_version", "3"))
                     }
@@ -657,9 +671,19 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
             retriever.setDataSource(appContext, sourceUri)
             val pic = retriever.embeddedPicture
             if (pic != null && pic.isNotEmpty()) {
+                val bitmap = android.graphics.BitmapFactory.decodeByteArray(pic, 0, pic.size) ?: return null
                 val file = File(appContext.cacheDir, "artwork_${UUID.randomUUID()}.jpg")
-                file.writeBytes(pic)
-                file
+                try {
+                    val encoded = java.io.FileOutputStream(file).use { output ->
+                        bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 95, output)
+                    }
+                    if (encoded && file.length() > 0L) file else {
+                        file.delete()
+                        null
+                    }
+                } finally {
+                    bitmap.recycle()
+                }
             } else null
         } catch (_: Exception) {
             null

@@ -28,9 +28,9 @@ object MediaStoreOutputHelper {
             MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         }
         val relativePath = if (container.isAudioOnly) {
-            Environment.DIRECTORY_MUSIC
+            "${Environment.DIRECTORY_MUSIC}/"
         } else {
-            VIDEO_DIRECTORY
+            "${Environment.DIRECTORY_MOVIES}/$VIDEO_SUBDIRECTORY/"
         }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
@@ -42,14 +42,34 @@ object MediaStoreOutputHelper {
     }
 
     /** Marks a MediaStore item as ready so Gallery / Photos indexes it immediately. */
-    fun markCompleted(context: Context, uri: Uri) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
-        if (uri.authority != MediaStore.AUTHORITY) return
+    fun markCompleted(context: Context, uri: Uri, container: OutputContainer): Boolean {
+        // SAF destinations do not use MediaStore's pending flag.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || uri.authority != MediaStore.AUTHORITY) return true
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.IS_PENDING, 0)
         }
         runCatching { context.contentResolver.update(uri, values, null, null) }
+        val expectedDirectory = if (container.isAudioOnly) {
+            Environment.DIRECTORY_MUSIC
+        } else {
+            "${Environment.DIRECTORY_MOVIES}/$VIDEO_SUBDIRECTORY"
+        }
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.IS_PENDING, MediaStore.MediaColumns.RELATIVE_PATH),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                cursor.moveToFirst() &&
+                    cursor.getInt(0) == 0 &&
+                    cursor.getString(1)?.trimEnd('/') == expectedDirectory
+            } == true
+        }.getOrDefault(false)
     }
 
-    private const val VIDEO_DIRECTORY = "Videos"
+    // Android's video MediaStore allows Movies as its top-level folder. Keep CutIt's
+    // exports in a dedicated Videos subfolder there so MediaStore can save without SAF.
+    private const val VIDEO_SUBDIRECTORY = "Videos"
 }
