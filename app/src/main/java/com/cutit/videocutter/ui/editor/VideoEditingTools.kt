@@ -57,6 +57,7 @@ import com.cutit.videocutter.domain.model.ExternalAudioMode
 import com.cutit.videocutter.domain.model.ExternalAudioTrack
 import com.cutit.videocutter.domain.model.ExtraClipItem
 import com.cutit.videocutter.domain.timecode.Timecode
+import com.cutit.videocutter.data.storage.MediaPickerIntents
 import java.util.Locale
 
 @Composable
@@ -283,37 +284,36 @@ private fun AudioAndBgmPanel(
 ) {
     val context = LocalContext.current
     val audioPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
-            val name = runCatching {
-                context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { if (it.moveToFirst()) it.getString(0) else null }
-            }.getOrNull() ?: uri.lastPathSegment ?: "Background Music"
-
-            val dur = runCatching {
-                val retriever = android.media.MediaMetadataRetriever()
-                retriever.setDataSource(context, uri)
-                val durStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
-                retriever.release()
-                durStr?.toLongOrNull() ?: 0L
-            }.getOrDefault(0L)
-
-            viewModel.setExternalAudio(
-                ExternalAudioTrack(
-                    uri = uri.toString(),
-                    displayName = name,
-                    durationMs = dur,
-                    endMs = dur
-                )
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
         }
+        val name = runCatching {
+            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment ?: "Background Music"
+
+        val dur = runCatching {
+            val retriever = android.media.MediaMetadataRetriever()
+            retriever.setDataSource(context, uri)
+            val durStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+            retriever.release()
+            durStr?.toLongOrNull() ?: 0L
+        }.getOrDefault(0L)
+
+        viewModel.setExternalAudio(
+            ExternalAudioTrack(
+                uri = uri.toString(),
+                displayName = name,
+                durationMs = dur,
+                endMs = dur
+            )
+        )
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -341,7 +341,7 @@ private fun AudioAndBgmPanel(
 
         if (editorState.externalAudio == null) {
             OutlinedButton(
-                onClick = { audioPicker.launch(arrayOf("audio/*")) },
+                onClick = { audioPicker.launch(MediaPickerIntents.audio()) },
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -433,36 +433,35 @@ private fun MultiClipMergePanel(
 ) {
     val context = LocalContext.current
     val videoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
-            }
-            val name = runCatching {
-                context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { if (it.moveToFirst()) it.getString(0) else null }
-            }.getOrNull() ?: uri.lastPathSegment ?: "Video Clip"
-
-            val dur = runCatching {
-                val retriever = android.media.MediaMetadataRetriever()
-                retriever.setDataSource(context, uri)
-                val durStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
-                retriever.release()
-                durStr?.toLongOrNull() ?: 0L
-            }.getOrDefault(0L)
-
-            viewModel.addExtraClip(
-                ExtraClipItem(
-                    uri = uri.toString(),
-                    displayName = name,
-                    durationMs = dur
-                )
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
         }
+        val name = runCatching {
+            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { if (it.moveToFirst()) it.getString(0) else null }
+        }.getOrNull() ?: uri.lastPathSegment ?: "Video Clip"
+
+        val dur = runCatching {
+            val retriever = android.media.MediaMetadataRetriever()
+            retriever.setDataSource(context, uri)
+            val durStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
+            retriever.release()
+            durStr?.toLongOrNull() ?: 0L
+        }.getOrDefault(0L)
+
+        viewModel.addExtraClip(
+            ExtraClipItem(
+                uri = uri.toString(),
+                displayName = name,
+                durationMs = dur
+            )
+        )
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -526,7 +525,9 @@ private fun MultiClipMergePanel(
         }
 
         OutlinedButton(
-            onClick = { videoPicker.launch(arrayOf("video/*")) },
+            onClick = {
+                videoPicker.launch(MediaPickerIntents.video())
+            },
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth()
         ) {

@@ -40,16 +40,17 @@ class ExportWorker(
         val outputName = request.outputDisplayName ?: queryDisplayName(outputUri)
         val history = ExportHistoryRepository(applicationContext)
         val exportDurationMs = inputData.getLong(KEY_EXPORT_DURATION, request.selection.durationMs)
+        val requestWithDuration = request.copy(exportDurationMs = exportDurationMs)
 
         fun saveHistory(status: String, progress: Int, message: String? = null, fileSizeBytes: Long? = null) {
             history.upsert(
                 ExportHistoryItem(
                     workId = id.toString(),
-                    inputUri = request.inputUri,
-                    outputUri = request.outputUri,
-                    container = request.outputContainer,
-                    mode = request.mode,
-                    trimMode = request.trimMode,
+                    inputUri = requestWithDuration.inputUri,
+                    outputUri = requestWithDuration.outputUri,
+                    container = requestWithDuration.outputContainer,
+                    mode = requestWithDuration.mode,
+                    trimMode = requestWithDuration.trimMode,
                     createdAtMs = System.currentTimeMillis(),
                     status = status,
                     progress = progress,
@@ -69,7 +70,7 @@ class ExportWorker(
             var lastNotifiedPercent = -1
             var lastUpdateElapsedMs = 0L
 
-            FfmpegVideoEngine(applicationContext).export(request).collect { event ->
+            FfmpegVideoEngine(applicationContext).export(requestWithDuration).collect { event ->
                 when (event) {
                     is ExportEvent.Progress -> {
                         val percent = (event.fraction * 100f).toInt().coerceIn(0, 100)

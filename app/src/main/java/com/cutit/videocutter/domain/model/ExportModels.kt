@@ -126,7 +126,8 @@ data class ExportRequest(
     val playbackSpeed: Float = 1.0f,
     val isReversed: Boolean = false,
     val externalAudio: ExternalAudioTrack? = null,
-    val extraInputUris: List<String> = emptyList()
+    val extraInputUris: List<String> = emptyList(),
+    val exportDurationMs: Long = 0L
 )
 
 sealed interface ExportEvent {

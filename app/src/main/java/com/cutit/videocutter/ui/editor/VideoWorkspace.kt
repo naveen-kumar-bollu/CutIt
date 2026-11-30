@@ -93,6 +93,7 @@ import com.cutit.videocutter.domain.model.ExternalAudioTrack
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
 import com.cutit.videocutter.domain.model.VideoMetadata
+import com.cutit.videocutter.domain.model.computeKeptSegments
 import com.cutit.videocutter.domain.timecode.Timecode
 import com.cutit.videocutter.media.engine.FfmpegVideoEngine
 import com.cutit.videocutter.media.metadata.VideoThumbnail
@@ -116,6 +117,7 @@ import com.cutit.videocutter.ui.export.formatFileSize
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -292,6 +294,17 @@ fun VideoWorkspace(
         return (track.startMs + outputPositionMs).coerceAtMost((sourceEndMs - 1L).coerceAtLeast(track.startMs))
     }
 
+    fun syncExternalAudioAt(videoPositionMs: Long, startPlayback: Boolean = player.playWhenReady) {
+        val track = editorState.externalAudio
+        val audioPositionMs = track?.let { externalAudioSourcePosition(it, videoPositionMs) }
+        if (track == null || audioPositionMs == null) {
+            bgmPlayer.pause()
+            return
+        }
+        bgmPlayer.seekTo(audioPositionMs)
+        if (startPlayback) bgmPlayer.play() else bgmPlayer.pause()
+    }
+
     fun seekTimelineTo(targetMs: Long, exact: Boolean = false) {
         val target = targetMs.coerceIn(0L, (timelineDurationMs - 1L).coerceAtLeast(0L))
         var remainingMs = target
@@ -311,6 +324,41 @@ fun VideoWorkspace(
             player.seekTo(target)
         }
         editorViewModel.setPlayhead(target)
+    }
+
+    // Polling can miss ExoPlayer's transition to ENDED on short clips. Handle the
+    // terminal state directly so full-range single and merged previews always loop.
+    LaunchedEffect(
+        player,
+        editorState.isLooping,
+        editorState.trimMode,
+        editorState.selection?.startMs,
+        editorState.selection?.endMs,
+        editorState.activeCuts,
+        editorState.externalAudio,
+        durationMs,
+        timelineDurationMs
+    ) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState != Player.STATE_ENDED || !editorState.isLooping) return
+                val restartPointMs = if (editorState.trimMode == TrimMode.KEEP_SELECTION) {
+                    editorState.selection?.startMs ?: 0L
+                } else {
+                    computeKeptSegments(durationMs, editorState.activeCuts).firstOrNull()?.startMs ?: 0L
+                }
+                val restartMs = restartPointMs.coerceIn(0L, (timelineDurationMs - 1L).coerceAtLeast(0L))
+                seekTimelineTo(restartMs, exact = true)
+                syncExternalAudioAt(restartMs, startPlayback = true)
+                player.play()
+            }
+        }
+        player.addListener(listener)
+        try {
+            awaitCancellation()
+        } finally {
+            player.removeListener(listener)
+        }
     }
 
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -437,7 +485,16 @@ fun VideoWorkspace(
         }
     }
 
-    LaunchedEffect(player, editorState.selection?.startMs, editorState.selection?.endMs, editorState.trimMode, editorState.isLooping, durationMs, isPlaying) {
+    LaunchedEffect(
+        player,
+        editorState.selection?.startMs,
+        editorState.selection?.endMs,
+        editorState.activeCuts,
+        editorState.trimMode,
+        editorState.isLooping,
+        durationMs,
+        isPlaying
+    ) {
         if (!isPlaying) return@LaunchedEffect
         val selectedRange = editorState.selection
         val mode = editorState.trimMode
@@ -456,6 +513,7 @@ fun VideoWorkspace(
                     if (position >= selectedRange.endMs) {
                         if (loop) {
                             seekTimelineTo(selectedRange.startMs, exact = true)
+                            syncExternalAudioAt(selectedRange.startMs)
                         } else {
                             player.pause()
                             seekTimelineTo(selectedRange.endMs.coerceAtMost((durationMs - 1L).coerceAtLeast(0L)).coerceAtLeast(selectedRange.startMs), exact = true)
@@ -470,7 +528,9 @@ fun VideoWorkspace(
                         if (currentCut.endMs < durationMs) {
                             seekTimelineTo(currentCut.endMs, exact = true)
                         } else if (loop) {
-                            seekTimelineTo(0L, exact = true)
+                            val restartMs = if (selectedRange.startMs == 0L) selectedRange.endMs else 0L
+                            seekTimelineTo(restartMs, exact = true)
+                            syncExternalAudioAt(restartMs)
                         } else {
                             player.pause()
                             editorViewModel.setPlayhead(currentCut.startMs)
@@ -478,7 +538,9 @@ fun VideoWorkspace(
                     } else if (durationMs > 0L && position >= durationMs - 60L && loop) {
                         val restart = if (selectedRange.startMs == 0L) selectedRange.endMs else 0L
                         if (restart < durationMs) {
-                            seekTimelineTo(restart.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L)), exact = true)
+                            val restartMs = restart.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L))
+                            seekTimelineTo(restartMs, exact = true)
+                            syncExternalAudioAt(restartMs)
                         } else {
                             player.pause()
                         }
@@ -1054,7 +1116,7 @@ fun VideoWorkspace(
                     onToggleVisualCrop = { isCroppingVisually = !isCroppingVisually }
                 )
 
-                // Clean Export Panel (Fast Copy default + one-tap Save to Movies/CutIt + collapsible More options)
+                // Clean Export Panel (Fast Copy default + one-tap save to Videos/Music + collapsible More options)
                 ExportPanel(
                     state = exportState,
                     selection = selection,

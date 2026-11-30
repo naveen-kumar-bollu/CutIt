@@ -340,9 +340,10 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                     FFmpegKitConfig.getSafParameterForRead(appContext, Uri.parse(uriStr)).takeIf(String::isNotBlank)
                 }
 
-                val totalKeptDurationMs = keptSegments.sumOf { it.durationMs }.coerceAtLeast(1L)
-                val speedFactor = if (request.playbackSpeed > 0f) request.playbackSpeed else 1.0f
-                val targetProgressDurationMs = (totalKeptDurationMs / speedFactor).toLong().coerceAtLeast(1L)
+                // The worker's exportDurationMs is already the resulting playback duration
+                // after speed changes. Use it directly so external music cannot extend the
+                // output past the selected video duration.
+                val targetProgressDurationMs = request.exportDurationMs.coerceAtLeast(1L)
                 val targetSize = withContext(Dispatchers.IO) {
                     readDisplayVideoSize(Uri.parse(request.inputUri))
                 }
@@ -401,7 +402,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                             isReversed = request.isReversed,
                             canvasAspectRatio = request.canvasAspectRatio
                         )
-                        val aFilterOps = buildAudioFilterChain(request, totalKeptDurationMs)
+                        val aFilterOps = buildAudioFilterChain(request, request.exportDurationMs)
 
                         var finalVLabel = "[v0_0]"
                         var finalALabel = "[a0_0]"
@@ -483,8 +484,9 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                             if (extAudioInput != null && request.externalAudio != null) {
                                 val ext = request.externalAudio
                                 val startSec = seconds(ext.startMs)
-                                val endSec = if (ext.endMs > ext.startMs) seconds(ext.endMs) else null
-                                val trimPart = if (endSec != null) "atrim=start=$startSec:end=$endSec,asetpts=PTS-STARTPTS," else "asetpts=PTS-STARTPTS,"
+                                val audioMaxDurMs = (ext.endMs.takeIf { it > ext.startMs } ?: ext.durationMs) - ext.startMs
+                                val trimDurMs = minOf(audioMaxDurMs, targetProgressDurationMs)
+                                val trimPart = "atrim=start=$startSec:duration=${seconds(trimDurMs)},asetpts=PTS-STARTPTS,"
                                 val reversePart = if (request.isReversed) "areverse,asetpts=PTS-STARTPTS," else ""
                                 val volPart = "volume=${ext.volumeRatio}"
                                 append("[$extAudioInputIndex:a]${trimPart}${reversePart}${volPart}[aext_vol];")

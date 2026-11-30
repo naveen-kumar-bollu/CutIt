@@ -9,7 +9,7 @@ import android.provider.MediaStore
 import com.cutit.videocutter.domain.model.OutputContainer
 
 /**
- * Creates one-tap MediaStore output entries directly in Movies or Music
+ * Creates one-tap MediaStore output entries directly in Videos or Music
  * on Android 10+ so exports show up immediately in Gallery without requiring a folder picker.
  */
 object MediaStoreOutputHelper {
@@ -30,7 +30,7 @@ object MediaStoreOutputHelper {
         val relativePath = if (container.isAudioOnly) {
             Environment.DIRECTORY_MUSIC
         } else {
-            Environment.DIRECTORY_MOVIES
+            VIDEO_DIRECTORY
         }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
@@ -50,4 +50,6 @@ object MediaStoreOutputHelper {
         }
         runCatching { context.contentResolver.update(uri, values, null, null) }
     }
+
+    private const val VIDEO_DIRECTORY = "Videos"
 }

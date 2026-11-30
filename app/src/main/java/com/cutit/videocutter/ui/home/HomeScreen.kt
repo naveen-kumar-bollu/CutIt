@@ -86,6 +86,7 @@ import com.cutit.videocutter.R
 import com.cutit.videocutter.data.media.MediaStoreOutputHelper
 import com.cutit.videocutter.data.media.RingtoneHelper
 import com.cutit.videocutter.data.media.RingtoneTarget
+import com.cutit.videocutter.data.storage.MediaPickerIntents
 import com.cutit.videocutter.data.repository.DefaultVideoMetadataRepository
 import com.cutit.videocutter.data.repository.ExportHistoryItem
 import com.cutit.videocutter.data.repository.ExportHistoryRepository
@@ -173,13 +174,30 @@ fun HomeScreen(
         }
     }
 
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
+            // PickVisualMedia grants temporary read access, but we persist it if possible just in case.
             runCatching {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             videoUri = uri
         }
+    }
+
+    val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        videoUri = uri
+    }
+
+    val fallbackVideoPicker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.data?.data ?: return@rememberLauncherForActivityResult
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        videoUri = uri
     }
 
     val onOutputPicked: (Uri?) -> Unit = { uri ->
@@ -351,7 +369,7 @@ fun HomeScreen(
                         }
                     } else {
                         OutlinedButton(
-                            onClick = { picker.launch(arrayOf("video/*", "audio/*")) },
+                            onClick = { fallbackVideoPicker.launch(MediaPickerIntents.media()) },
                             enabled = !exportState.isExporting,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant),
@@ -413,8 +431,14 @@ fun HomeScreen(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             EmptyPreview(
-                                onSelectVideo = { picker.launch(arrayOf("video/*")) },
-                                onSelectAudio = { picker.launch(arrayOf("audio/*")) }
+                                onSelectVideo = {
+                                    runCatching {
+                                        fallbackVideoPicker.launch(MediaPickerIntents.video())
+                                    }.onFailure {
+                                        videoPicker.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                                    }
+                                },
+                                onSelectAudio = { audioPicker.launch(MediaPickerIntents.audio()) }
                             )
                             FeatureHighlights()
                             PrivacyFooter()

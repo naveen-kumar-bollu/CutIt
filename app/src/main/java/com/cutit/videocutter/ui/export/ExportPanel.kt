@@ -385,8 +385,8 @@ fun ExportPanel(
                             val actionLabel = when {
                                 state.isExporting -> "Exporting…"
                                 directSaveAvailable && state.isAudioOnlySelected -> "Save to Music"
-                                directSaveAvailable && trimMode == TrimMode.REMOVE_SELECTION -> "Cut out & save to Movies"
-                                directSaveAvailable -> "Save to Movies"
+                                directSaveAvailable && trimMode == TrimMode.REMOVE_SELECTION -> "Cut out & save to Videos"
+                                directSaveAvailable -> "Save to Videos"
                                 state.isAudioOnlySelected -> "Extract audio (${state.selectedContainer?.name})"
                                 trimMode == TrimMode.REMOVE_SELECTION -> "Cut out & export"
                                 else -> "Choose output and export"
