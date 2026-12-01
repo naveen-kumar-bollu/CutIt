@@ -39,13 +39,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
@@ -69,20 +66,8 @@ fun VideoEditingTools(
     onToggleVisualCrop: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var selectedToolTab by remember { mutableIntStateOf(0) }
-    var toolsExpanded by rememberSaveable { mutableStateOf(false) }
+    var selectedToolTab by rememberSaveable { mutableIntStateOf(-1) }
     val toolTabs = listOf("Crop", "Speed", "Audio", "Merge")
-    val activeEdits = buildList {
-        if (isCroppingVisually) add("Adjusting crop")
-        if (editorState.cropRect?.isDefault == false) add("Crop")
-        if (editorState.canvasAspectRatio != CanvasAspectRatio.ORIGINAL) add("Canvas")
-        if (editorState.exportPlaybackSpeed != 1f) add("${editorState.exportPlaybackSpeed}×")
-        if (editorState.isReversed) add("Reverse")
-        if (editorState.externalAudio != null) add("Audio")
-        if (editorState.extraClips.isNotEmpty()) add("${editorState.extraClips.size + 1} clips")
-    }
-    val toolsSummary = activeEdits.takeIf { it.isNotEmpty() }?.joinToString(" · ")
-        ?: "Optional crop, speed, audio and merge controls"
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -90,49 +75,47 @@ fun VideoEditingTools(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
-                    .padding(vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text("More editing tools", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        toolsSummary,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                toolTabs.forEachIndexed { index, title ->
+                    FilterChip(
+                        selected = selectedToolTab == index,
+                        onClick = { selectedToolTab = index },
+                        modifier = Modifier.weight(1f),
+                        label = {
+                            Text(
+                                title,
+                                maxLines = 1,
+                                softWrap = false,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
                     )
-                }
-                TextButton(
-                    onClick = {
-                        if (toolsExpanded && isCroppingVisually) onToggleVisualCrop()
-                        toolsExpanded = !toolsExpanded
-                    },
-                    contentPadding = PaddingValues(horizontal = 10.dp)
-                ) {
-                    Text(if (toolsExpanded) "Hide" else "Show")
                 }
             }
 
-            AnimatedVisibility(visible = toolsExpanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            AnimatedVisibility(visible = selectedToolTab >= 0) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                     Row(
-                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        toolTabs.forEachIndexed { index, title ->
-                            FilterChip(
-                                selected = selectedToolTab == index,
-                                onClick = { selectedToolTab = index },
-                                label = { Text(title) }
-                            )
+                        Text(
+                            toolTabs.getOrNull(selectedToolTab) ?: "Editing tool",
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        TextButton(
+                            onClick = { selectedToolTab = -1 },
+                            contentPadding = PaddingValues(horizontal = 10.dp)
+                        ) {
+                            Text("Hide")
                         }
                     }
                     when (selectedToolTab) {

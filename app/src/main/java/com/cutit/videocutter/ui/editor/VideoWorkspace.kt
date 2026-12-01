@@ -913,6 +913,17 @@ fun VideoWorkspace(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            VideoEditingTools(
+                editorState = editorState,
+                primaryClipName = metadataState.metadata?.displayName
+                    ?: videoUri.lastPathSegment?.substringAfterLast('/')
+                    ?: "Video",
+                viewModel = editorViewModel,
+                onRemovePrimaryClip = onRemovePrimaryClip,
+                isCroppingVisually = isCroppingVisually,
+                onToggleVisualCrop = { isCroppingVisually = true }
+            )
+
             if (selection != null && durationMs > 0L) {
                 // Mode toggle + Undo + Reset
                 Row(
@@ -1142,18 +1153,6 @@ fun VideoWorkspace(
                         }
                     }
                 }
-
-                // Advanced Video Editing Tools (Crop & Canvas, Speed & Reverse, Audio & BGM, Multi-Clip Merge)
-                VideoEditingTools(
-                    editorState = editorState,
-                    primaryClipName = metadataState.metadata?.displayName
-                        ?: videoUri.lastPathSegment?.substringAfterLast('/')
-                        ?: "Video",
-                    viewModel = editorViewModel,
-                    onRemovePrimaryClip = onRemovePrimaryClip,
-                    isCroppingVisually = isCroppingVisually,
-                    onToggleVisualCrop = { isCroppingVisually = true }
-                )
 
                 // Clean Export Panel (Fast Copy default + one-tap save to Videos/Music + collapsible More options)
                 ExportPanel(

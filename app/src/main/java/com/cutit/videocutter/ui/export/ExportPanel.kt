@@ -334,9 +334,18 @@ fun ExportPanel(
 
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                             Text("Streams", style = MaterialTheme.typography.titleSmall)
+                            if (state.isAudioOnlySelected && state.analysis.streams.any { it.type == MediaStreamType.VIDEO }) {
+                                Text(
+                                    "Tap a video stream to switch back to video export.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             state.analysis.streams.filter { it.type != MediaStreamType.OTHER }.forEach { stream ->
                                 val supportedByMode = when {
-                                    state.isAudioOnlySelected -> stream.type == MediaStreamType.AUDIO
+                                    // Keep video rows available so users can switch back after
+                                    // selecting an audio-only output container.
+                                    state.isAudioOnlySelected -> stream.type == MediaStreamType.AUDIO || stream.type == MediaStreamType.VIDEO
                                     state.requiresReencode -> stream.type == MediaStreamType.VIDEO || stream.type == MediaStreamType.AUDIO
                                     else -> true
                                 }

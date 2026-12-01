@@ -192,13 +192,22 @@ class ExportViewModel(
             if (current.requiresReencode && stream.type != MediaStreamType.VIDEO && stream.type != MediaStreamType.AUDIO) {
                 return@update current
             }
+            val isAddingVideo = stream.type == MediaStreamType.VIDEO &&
+                stream.index !in current.selectedStreamIndexes
             val selected = current.selectedStreamIndexes.toMutableSet().apply {
                 if (stream.index in this) remove(stream.index) else add(stream.index)
             }
             val changed = current.copy(selectedStreamIndexes = selected)
             val compatible = changed.compatibleContainers()
-            if (changed.selectedContainer in compatible) changed
-            else changed.copy(selectedContainer = compatible.firstOrNull())
+            val selectedContainer = when {
+                isAddingVideo && current.selectedContainer?.isAudioOnly == true ->
+                    compatible.firstOrNull { !it.isAudioOnly }
+                changed.selectedContainer in compatible -> changed.selectedContainer
+                selected.any { index -> current.analysis?.streams.orEmpty().any { it.index == index && it.type == MediaStreamType.VIDEO } } ->
+                    compatible.firstOrNull { !it.isAudioOnly } ?: compatible.firstOrNull()
+                else -> compatible.firstOrNull()
+            }
+            changed.copy(selectedContainer = selectedContainer)
         }
     }
 
