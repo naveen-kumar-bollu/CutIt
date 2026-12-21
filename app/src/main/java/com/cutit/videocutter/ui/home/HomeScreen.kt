@@ -82,21 +82,19 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
-import androidx.work.WorkManager
 import com.cutit.videocutter.R
+import com.cutit.videocutter.CutItApplication
 import com.cutit.videocutter.data.media.MediaStoreOutputHelper
 import com.cutit.videocutter.data.media.RingtoneHelper
 import com.cutit.videocutter.data.media.RingtoneTarget
 import com.cutit.videocutter.data.storage.MediaPickerIntents
-import com.cutit.videocutter.data.repository.DefaultVideoMetadataRepository
+import com.cutit.videocutter.data.repository.VideoMetadataRepository
 import com.cutit.videocutter.data.repository.ExportHistoryItem
-import com.cutit.videocutter.data.repository.ExportHistoryRepository
 import com.cutit.videocutter.domain.model.OutputContainer
 import com.cutit.videocutter.domain.model.ExtraClipItem
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
 import com.cutit.videocutter.domain.timecode.Timecode
-import com.cutit.videocutter.media.engine.FfmpegVideoEngine
 import com.cutit.videocutter.ui.components.ClipRangeControl
 import com.cutit.videocutter.ui.editor.EditorUiState
 import com.cutit.videocutter.ui.editor.EditorViewModel
@@ -134,13 +132,16 @@ fun HomeScreen(
 
     val editorViewModel: EditorViewModel = viewModel()
     val editorState by editorViewModel.uiState.collectAsStateWithLifecycle()
-    val metadataRepository = remember(context) { DefaultVideoMetadataRepository(context.applicationContext) }
+    val appContainer = remember(context.applicationContext) {
+        (context.applicationContext as CutItApplication).container
+    }
+    val metadataRepository = appContainer.videoMetadataRepository
     val metadataFactory = remember(metadataRepository) { VideoMetadataViewModelFactory(metadataRepository) }
     val metadataViewModel: VideoMetadataViewModel = viewModel(factory = metadataFactory)
     val metadataState by metadataViewModel.uiState.collectAsStateWithLifecycle()
-    val videoEngine = remember(context) { FfmpegVideoEngine(context.applicationContext) }
-    val workManager = remember(context) { WorkManager.getInstance(context.applicationContext) }
-    val exportHistoryRepository = remember(context) { ExportHistoryRepository(context.applicationContext) }
+    val videoEngine = appContainer.videoEngine
+    val workManager = appContainer.workManager
+    val exportHistoryRepository = appContainer.exportHistoryRepository
     val exportFactory = remember(videoEngine, workManager, exportHistoryRepository) {
         ExportViewModelFactory(videoEngine, workManager, exportHistoryRepository)
     }
@@ -202,8 +203,8 @@ fun HomeScreen(
     }
 
     val onOutputPicked: (Uri?) -> Unit = { uri ->
-        val selection = editorState.selection
-        if (uri != null && selection != null) {
+        val selection = editorState.effectiveKeepRange
+        if (uri != null && selection != null && editorState.keptSegments.isNotEmpty()) {
             runCatching {
                 context.contentResolver.takePersistableUriPermission(
                     uri,
@@ -213,7 +214,7 @@ fun HomeScreen(
             exportViewModel.startExport(
                 selection = selection,
                 outputUri = uri,
-                trimMode = editorState.trimMode,
+                trimMode = TrimMode.KEEP_SELECTION,
                 exportDurationMs = editorState.exportedDurationMs,
                 outputDisplayName = pendingOutputName,
                 cuts = editorState.activeCuts,
@@ -260,8 +261,8 @@ fun HomeScreen(
     }
 
     val launchDirectSave: (OutputContainer) -> Unit = { container ->
-        val selection = editorState.selection
-        if (selection != null) {
+        val selection = editorState.effectiveKeepRange
+        if (selection != null && editorState.keptSegments.isNotEmpty()) {
             val filename = exportViewModel.suggestOutputFilename(
                 sourceDisplayName = metadataState.metadata?.displayName,
                 selection = selection,
@@ -273,7 +274,7 @@ fun HomeScreen(
                 exportViewModel.startExport(
                     selection = selection,
                     outputUri = directUri,
-                    trimMode = editorState.trimMode,
+                    trimMode = TrimMode.KEEP_SELECTION,
                     exportDurationMs = editorState.exportedDurationMs,
                     outputDisplayName = filename,
                     cuts = editorState.activeCuts,
@@ -333,19 +334,12 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Surface(
-                        modifier = Modifier.size(42.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-                    ) {
-                        Image(
-                            painter = painterResource(R.drawable.cutit_mascot),
-                            contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize().padding(2.dp)
-                        )
-                    }
+                    Image(
+                        painter = painterResource(R.drawable.cutit_mascot),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(12.dp))
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text("CutIt", style = MaterialTheme.typography.titleLarge, letterSpacing = 0.2.sp)
                         Text(
@@ -358,18 +352,12 @@ fun HomeScreen(
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (videoUri == null) {
-                        OutlinedButton(
-                            onClick = { showHistoryDialog = true },
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("🕒", style = MaterialTheme.typography.labelLarge)
-                                if (exportState.history.isNotEmpty()) {
-                                    Text("History (${exportState.history.size})", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
-                                }
-                            }
+                        IconButton(onClick = { showHistoryDialog = true }) {
+                            androidx.compose.material3.Icon(
+                                painter = painterResource(R.drawable.ic_history),
+                                contentDescription = "History",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
                         }
                     } else {
                         OutlinedButton(
@@ -405,6 +393,7 @@ fun HomeScreen(
                         videoUri = videoUri!!,
                         editorState = editorState,
                         metadataState = metadataState,
+                        metadataRepository = metadataRepository,
                         editorViewModel = editorViewModel,
                         exportState = exportState,
                         exportViewModel = exportViewModel,
@@ -457,6 +446,10 @@ fun HomeScreen(
 @Composable
 fun PrivacyFooter() {
     val context = LocalContext.current
+    var showLicenses by rememberSaveable { mutableStateOf(false) }
+    if (showLicenses) {
+        OpenSourceLicensesDialog(onDismiss = { showLicenses = false })
+    }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -479,8 +472,17 @@ fun PrivacyFooter() {
             textAlign = TextAlign.Center
         )
         androidx.compose.material3.TextButton(onClick = {
-            context.startActivity(Intent(context, com.google.android.gms.oss.licenses.OssLicensesMenuActivity::class.java))
+            runCatching {
+                context.startActivity(
+                    Intent(Intent.ACTION_VIEW, Uri.parse(context.getString(R.string.privacy_policy_url)))
+                )
+            }.onFailure {
+                Toast.makeText(context, "No browser available to open the Privacy Policy", Toast.LENGTH_SHORT).show()
+            }
         }) {
+            Text("Privacy Policy", style = MaterialTheme.typography.labelMedium)
+        }
+        androidx.compose.material3.TextButton(onClick = { showLicenses = true }) {
             Text("Open Source Licenses", style = MaterialTheme.typography.labelMedium)
         }
         Text(

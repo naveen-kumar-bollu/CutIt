@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -45,12 +46,13 @@ import com.cutit.videocutter.domain.model.CropAspectRatio
 import com.cutit.videocutter.domain.model.CropRect
 import com.cutit.videocutter.domain.timecode.Timecode
 import com.cutit.videocutter.ui.components.VisualCropOverlay
+import kotlinx.coroutines.flow.StateFlow
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 @Composable
 fun CropEditorDialog(
     player: ExoPlayer,
-    playheadMs: Long,
+    playheadState: StateFlow<Long>,
     isPlaying: Boolean,
     frameAspectRatio: Float,
     rotationDegrees: Int,
@@ -59,6 +61,7 @@ fun CropEditorDialog(
     onDismiss: () -> Unit,
     onApply: (CropRect?) -> Unit
 ) {
+    val playheadMs by playheadState.collectAsStateWithLifecycle()
     var draftCrop by remember(initialCropRect) { mutableStateOf(initialCropRect ?: CropRect()) }
     val aspect = frameAspectRatio.coerceIn(0.25f, 4f)
     val rotatedAspect = if (rotationDegrees == 90 || rotationDegrees == 270) 1f / aspect else aspect

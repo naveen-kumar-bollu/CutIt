@@ -3,6 +3,7 @@ package com.cutit.videocutter.data.repository
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
+import com.cutit.videocutter.media.metadata.ArtworkDecoder
 import android.os.Build
 import android.provider.OpenableColumns
 import com.cutit.videocutter.domain.model.VideoMetadata
@@ -33,9 +34,7 @@ class DefaultVideoMetadataRepository(context: Context) : VideoMetadataRepository
             retriever.setDataSource(appContext, uri)
             val embeddedPic = retriever.embeddedPicture
             val artwork = if (embeddedPic != null && embeddedPic.isNotEmpty()) {
-                runCatching {
-                    android.graphics.BitmapFactory.decodeByteArray(embeddedPic, 0, embeddedPic.size)
-                }.getOrNull()
+                runCatching { ArtworkDecoder.decode(embeddedPic) }.getOrNull()
             } else null
 
             VideoMetadata(

@@ -74,9 +74,9 @@ Prepare and upload the following graphic assets under **Grow > Store presence > 
 
 ---
 
-## 8. Post-Release Crash Monitoring
-* **Firebase Crashlytics:** Integrated via `google-services.json` and active for all production builds.
-* **Action:** Once your app is live, check [console.firebase.google.com](https://console.firebase.google.com) under **Crashlytics** to monitor real-time crash reports and performance metrics.
+## 8. Diagnostics and Privacy
+* **Crash reporting:** Disabled in the app so media-processing errors and file metadata are not uploaded automatically.
+* **Before release:** If remote crash reporting is introduced later, document the data collected, obtain any required consent, and remove sensitive media paths/metadata from reports.
 
 ---
 

@@ -83,23 +83,19 @@ import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
-import androidx.work.WorkManager
 import com.cutit.videocutter.R
 import com.cutit.videocutter.data.media.MediaStoreOutputHelper
 import com.cutit.videocutter.data.media.RingtoneHelper
 import com.cutit.videocutter.data.media.RingtoneTarget
-import com.cutit.videocutter.data.repository.DefaultVideoMetadataRepository
+import com.cutit.videocutter.data.repository.VideoMetadataRepository
 import com.cutit.videocutter.data.repository.ExportHistoryItem
-import com.cutit.videocutter.data.repository.ExportHistoryRepository
 import com.cutit.videocutter.domain.model.OutputContainer
 import com.cutit.videocutter.domain.model.CropRect
 import com.cutit.videocutter.domain.model.ExternalAudioTrack
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
 import com.cutit.videocutter.domain.model.VideoMetadata
-import com.cutit.videocutter.domain.model.computeKeptSegments
 import com.cutit.videocutter.domain.timecode.Timecode
-import com.cutit.videocutter.media.engine.FfmpegVideoEngine
 import com.cutit.videocutter.media.metadata.VideoThumbnail
 import com.cutit.videocutter.ui.components.ClipRangeControl
 import com.cutit.videocutter.ui.editor.EditorUiState
@@ -126,6 +122,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.util.Locale
 import kotlin.math.roundToLong
+import kotlinx.coroutines.flow.StateFlow
 
 import com.cutit.videocutter.ui.export.*
 import com.cutit.videocutter.ui.home.*
@@ -137,6 +134,7 @@ fun VideoWorkspace(
     videoUri: Uri,
     editorState: EditorUiState,
     metadataState: VideoMetadataUiState,
+    metadataRepository: VideoMetadataRepository,
     editorViewModel: EditorViewModel,
     exportState: ExportUiState,
     exportViewModel: ExportViewModel,
@@ -207,7 +205,7 @@ fun VideoWorkspace(
         editorState.extraClips.forEach { add(it.durationMs.coerceAtLeast(1L)) }
     }
     val timelineDurationMs = timelineClipDurations.sum().coerceAtLeast(1L)
-    val thumbnailRepository = remember(context) { DefaultVideoMetadataRepository(context.applicationContext) }
+    val thumbnailRepository = metadataRepository
     var mergedTimelineThumbnails by remember(videoUri) {
         mutableStateOf<List<VideoThumbnail>>(emptyList())
     }
@@ -295,20 +293,28 @@ fun VideoWorkspace(
         return (offsetMs + player.currentPosition.coerceAtLeast(0L)).coerceIn(0L, timelineDurationMs)
     }
 
-    // The external audio trim starts at output time zero. Map the video's selected
-    // range onto that output clock, then add the audio file's chosen IN point.
+    val keptSegments = remember(editorState.effectiveKeepRange, editorState.cuts) {
+        editorState.keptSegments
+    }
+
     fun externalAudioSourcePosition(track: ExternalAudioTrack, videoPositionMs: Long): Long? {
-        val range = editorState.selection
-        val outputPositionMs = when {
-            range == null -> videoPositionMs
-            editorState.trimMode == TrimMode.KEEP_SELECTION -> videoPositionMs - range.startMs
-            videoPositionMs > range.endMs -> range.startMs + (videoPositionMs - range.endMs)
-            else -> videoPositionMs
-        }.coerceAtLeast(0L)
+        var outputPositionMs = 0L
+        var found = false
+        for (segment in keptSegments) {
+            if (videoPositionMs < segment.startMs) break
+            if (videoPositionMs < segment.endMs) {
+                outputPositionMs += videoPositionMs - segment.startMs
+                found = true
+                break
+            }
+            outputPositionMs += segment.durationMs
+        }
+        if (!found) return null
         val sourceEndMs = track.endMs.takeIf { it > track.startMs } ?: track.durationMs
         val selectedAudioDurationMs = (sourceEndMs - track.startMs).coerceAtLeast(0L)
-        if (outputPositionMs >= selectedAudioDurationMs) return null
-        return (track.startMs + outputPositionMs).coerceAtMost((sourceEndMs - 1L).coerceAtLeast(track.startMs))
+        val elapsedMs = (outputPositionMs / editorState.exportPlaybackSpeed.coerceAtLeast(0.25f)).toLong()
+        if (elapsedMs >= selectedAudioDurationMs) return null
+        return track.startMs + elapsedMs
     }
 
     fun syncExternalAudioAt(videoPositionMs: Long, startPlayback: Boolean = player.playWhenReady) {
@@ -348,36 +354,19 @@ fun VideoWorkspace(
         // The attachment effect above runs first. Waiting a frame lets the editor surface
         // replace the crop dialog's TextureView before seeking to refresh the shown frame.
         withFrameNanos { }
-        seekTimelineTo(editorState.playheadMs, exact = true)
+        seekTimelineTo(editorViewModel.playheadMs.value, exact = true)
         if (resumePreviewAfterCrop) player.play()
         resumePreviewAfterCrop = false
         refreshPreviewAfterCrop = false
     }
 
-    // Polling can miss ExoPlayer's transition to ENDED on short clips. Handle the
-    // terminal state directly so full-range single and merged previews always loop.
-    LaunchedEffect(
-        player,
-        editorState.isLooping,
-        editorState.trimMode,
-        editorState.selection?.startMs,
-        editorState.selection?.endMs,
-        editorState.activeCuts,
-        editorState.externalAudio,
-        durationMs,
-        timelineDurationMs
-    ) {
+    LaunchedEffect(player, keptSegments, editorState.isLooping) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState != Player.STATE_ENDED || !editorState.isLooping) return
-                val restartPointMs = if (editorState.trimMode == TrimMode.KEEP_SELECTION) {
-                    editorState.selection?.startMs ?: 0L
-                } else {
-                    computeKeptSegments(durationMs, editorState.activeCuts).firstOrNull()?.startMs ?: 0L
-                }
-                val restartMs = restartPointMs.coerceIn(0L, (timelineDurationMs - 1L).coerceAtLeast(0L))
-                seekTimelineTo(restartMs, exact = true)
-                syncExternalAudioAt(restartMs, startPlayback = true)
+                val restart = keptSegments.firstOrNull()?.startMs ?: return
+                seekTimelineTo(restart, exact = true)
+                syncExternalAudioAt(restart, startPlayback = true)
                 player.play()
             }
         }
@@ -482,98 +471,46 @@ fun VideoWorkspace(
         }
     }
 
-    LaunchedEffect(player, editorState.selection?.startMs) {
+    LaunchedEffect(player, editorState.selection?.startMs, editorState.trimMode) {
         val range = editorState.selection ?: return@LaunchedEffect
         if (durationMs <= 0L) return@LaunchedEffect
-        val resumePlayback = player.playWhenReady
-        if (editorState.trimMode == TrimMode.REMOVE_SELECTION) {
-            if (range.startMs <= 0L && range.endMs >= durationMs) {
-                player.pause()
-                seekTimelineTo(0L, exact = true)
-                return@LaunchedEffect
-            }
-            if (resumePlayback) {
-                val safeTarget = if (range.startMs > 0L) 0L else range.endMs.coerceAtMost((durationMs - 1L).coerceAtLeast(0L))
-                seekTimelineTo(safeTarget, exact = true)
-                player.play()
-                return@LaunchedEffect
-            }
-        }
         seekTimelineTo(range.startMs, exact = true)
-        if (resumePlayback) player.play()
     }
 
-    LaunchedEffect(player, editorState.selection?.endMs, editorState.trimMode, durationMs) {
-        val range = editorState.selection ?: return@LaunchedEffect
-        if (durationMs <= 0L || editorState.trimMode != TrimMode.KEEP_SELECTION) return@LaunchedEffect
-        if (timelinePositionMs() > range.endMs) {
-            val target = range.endMs.coerceAtMost((durationMs - 1L).coerceAtLeast(0L)).coerceAtLeast(range.startMs)
-            player.pause()
-            seekTimelineTo(target, exact = true)
-        }
-    }
-
-    LaunchedEffect(
-        player,
-        editorState.selection?.startMs,
-        editorState.selection?.endMs,
-        editorState.activeCuts,
-        editorState.trimMode,
-        editorState.isLooping,
-        durationMs,
-        isPlaying
-    ) {
+    LaunchedEffect(player, keptSegments, editorState.isLooping, isPlaying) {
         if (!isPlaying) return@LaunchedEffect
-        val selectedRange = editorState.selection
-        val mode = editorState.trimMode
-        val loop = editorState.isLooping
+        if (keptSegments.isEmpty()) {
+            player.pause()
+            return@LaunchedEffect
+        }
         while (true) {
-            if (selectedRange != null) {
-                val position = timelinePositionMs()
-                editorState.externalAudio?.let { track ->
-                    if (externalAudioSourcePosition(track, position) == null) bgmPlayer.pause()
-                    else if (!bgmPlayer.isPlaying) {
-                        externalAudioSourcePosition(track, position)?.let { bgmPlayer.seekTo(it) }
-                        bgmPlayer.play()
+            val position = timelinePositionMs()
+            val segment = keptSegments.firstOrNull { position < it.endMs }
+            when {
+                segment == null -> {
+                    if (editorState.isLooping) {
+                        val restart = keptSegments.first().startMs
+                        seekTimelineTo(restart, exact = true)
+                        syncExternalAudioAt(restart)
+                    } else {
+                        player.pause()
+                        val end = (keptSegments.last().endMs - 1L).coerceAtLeast(0L)
+                        seekTimelineTo(end, exact = true)
                     }
                 }
-                if (mode == TrimMode.KEEP_SELECTION) {
-                    if (position >= selectedRange.endMs) {
-                        if (loop) {
-                            seekTimelineTo(selectedRange.startMs, exact = true)
-                            syncExternalAudioAt(selectedRange.startMs)
-                        } else {
-                            player.pause()
-                            seekTimelineTo(selectedRange.endMs.coerceAtMost((durationMs - 1L).coerceAtLeast(0L)).coerceAtLeast(selectedRange.startMs), exact = true)
+                position < segment.startMs -> {
+                    seekTimelineTo(segment.startMs, exact = true)
+                    syncExternalAudioAt(segment.startMs)
+                }
+                else -> {
+                    editorViewModel.setPlayhead((position / 100L) * 100L)
+                    editorState.externalAudio?.let { track ->
+                        val audioPosition = externalAudioSourcePosition(track, position)
+                        if (audioPosition == null) bgmPlayer.pause()
+                        else if (!bgmPlayer.isPlaying) {
+                            bgmPlayer.seekTo(audioPosition)
+                            bgmPlayer.play()
                         }
-                    } else {
-                        editorViewModel.setPlayhead(position.coerceIn(selectedRange.startMs, selectedRange.endMs))
-                    }
-                } else {
-                    val cutsList = editorState.activeCuts
-                    val currentCut = cutsList.firstOrNull { position >= it.startMs && position < it.endMs }
-                    if (currentCut != null) {
-                        if (currentCut.endMs < durationMs) {
-                            seekTimelineTo(currentCut.endMs, exact = true)
-                        } else if (loop) {
-                            val restartMs = if (selectedRange.startMs == 0L) selectedRange.endMs else 0L
-                            seekTimelineTo(restartMs, exact = true)
-                            syncExternalAudioAt(restartMs)
-                        } else {
-                            player.pause()
-                            editorViewModel.setPlayhead(currentCut.startMs)
-                        }
-                    } else if (durationMs > 0L && position >= durationMs - 60L && loop) {
-                        val restart = if (selectedRange.startMs == 0L) selectedRange.endMs else 0L
-                        if (restart < durationMs) {
-                            val restartMs = restart.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L))
-                            seekTimelineTo(restartMs, exact = true)
-                            syncExternalAudioAt(restartMs)
-                        } else {
-                            player.pause()
-                        }
-                    } else {
-                        editorViewModel.setPlayhead(position)
                     }
                 }
             }
@@ -621,7 +558,7 @@ fun VideoWorkspace(
             } else null
         } ?: 30f
         val frameDurationMs = (1_000f / frameRate).roundToLong().coerceAtLeast(1L)
-        val target = clampPlayheadForMode(editorState.playheadMs + direction * frameDurationMs)
+        val target = clampPlayheadForMode(editorViewModel.playheadMs.value + direction * frameDurationMs)
         seekToPosition(target, exact = true)
     }
 
@@ -651,7 +588,7 @@ fun VideoWorkspace(
 
     fun setInToPreviewPosition() {
         val range = selection ?: return
-        val pos = editorState.playheadMs.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L))
+        val pos = editorViewModel.playheadMs.value.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L))
         if (pos < range.endMs) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             editorViewModel.setStart(pos, recordUndo = true)
@@ -661,7 +598,7 @@ fun VideoWorkspace(
 
     fun setEndToPreviewPosition() {
         val range = selection ?: return
-        val pos = editorState.playheadMs.coerceIn(0L, durationMs)
+        val pos = editorViewModel.playheadMs.value.coerceIn(0L, durationMs)
         if (pos > range.startMs) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             editorViewModel.setEnd(pos, recordUndo = true)
@@ -793,12 +730,11 @@ fun VideoWorkspace(
                 color = Color.Black.copy(alpha = 0.68f),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
             ) {
-                val rotTag = if (userRotation != 0) "  ·  ↻$userRotation°" else ""
-                Text(
-                    "${Timecode.formatSeconds(editorState.playheadMs)} / ${Timecode.formatSeconds(durationMs)}$rotTag",
-                    Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
+                PlayheadTimecode(
+                    playhead = editorViewModel.playheadMs,
+                    durationMs = durationMs,
+                    rotationDegrees = userRotation,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                 )
             }
             Surface(
@@ -830,27 +766,16 @@ fun VideoWorkspace(
                 onClick = {
                     if (player.isPlaying) {
                         player.pause()
-                    } else if (selection != null) {
-                        if (editorState.trimMode == TrimMode.KEEP_SELECTION) {
-                            val resumeTarget = if (editorState.playheadMs >= selection.endMs - 50L || editorState.playheadMs < selection.startMs) {
-                                selection.startMs
-                            } else {
-                                editorState.playheadMs
-                            }
-                            seekTimelineTo(resumeTarget, exact = true)
-                            player.play()
-                        } else if (selection.startMs > 0L || selection.endMs < durationMs) {
-                            val resumeTarget = if (editorState.playheadMs in selection.startMs until selection.endMs) {
-                                if (selection.endMs < durationMs) selection.endMs else 0L
-                            } else {
-                                editorState.playheadMs
-                            }
-                            seekTimelineTo(resumeTarget, exact = true)
-                            player.play()
-                        }
+                    } else if (keptSegments.isNotEmpty()) {
+                        val position = editorViewModel.playheadMs.value
+                        val target = keptSegments.firstOrNull { position < it.endMs }
+                            ?.let { maxOf(position, it.startMs) } ?: keptSegments.first().startMs
+                        seekTimelineTo(target, exact = true)
+                        syncExternalAudioAt(target, startPlayback = true)
+                        player.play()
                     }
                 },
-                enabled = selection != null,
+                enabled = keptSegments.isNotEmpty(),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
@@ -964,7 +889,7 @@ fun VideoWorkspace(
                 ClipRangeControl(
                     durationMs = durationMs,
                     selection = selection,
-                    playheadMs = editorState.playheadMs,
+                    playheadState = editorViewModel.playheadMs,
                     trimMode = editorState.trimMode,
                     cuts = editorState.activeCuts,
                     windowStartMs = editorState.windowStartMs,
@@ -985,13 +910,11 @@ fun VideoWorkspace(
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(
                         onClick = { setInToPreviewPosition() },
-                        enabled = editorState.playheadMs < selection.endMs,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
                     ) { Text(if (editorState.trimMode == TrimMode.KEEP_SELECTION) "Set IN here" else "Set cut start") }
                     OutlinedButton(
                         onClick = { setEndToPreviewPosition() },
-                        enabled = editorState.playheadMs > selection.startMs,
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.weight(1f)
                     ) { Text(if (editorState.trimMode == TrimMode.KEEP_SELECTION) "Set OUT here" else "Set cut end") }
@@ -1115,18 +1038,10 @@ fun VideoWorkspace(
                                 BoundaryNudgeRow(
                                     label = "Preview",
                                     stepLabel = stepLabel,
-                                    minusEnabled = if (editorState.trimMode == TrimMode.KEEP_SELECTION) {
-                                        editorState.playheadMs > selection.startMs
-                                    } else {
-                                        editorState.playheadMs > 0L
-                                    },
-                                    plusEnabled = if (editorState.trimMode == TrimMode.KEEP_SELECTION) {
-                                        editorState.playheadMs < selection.endMs
-                                    } else {
-                                        editorState.playheadMs < durationMs - 1L
-                                    },
-                                    onMinus = { seekToPosition(editorState.playheadMs - editorState.nudgeStepMs) },
-                                    onPlus = { seekToPosition(editorState.playheadMs + editorState.nudgeStepMs) }
+                                    minusEnabled = true,
+                                    plusEnabled = true,
+                                    onMinus = { seekToPosition(editorViewModel.playheadMs.value - editorState.nudgeStepMs) },
+                                    onPlus = { seekToPosition(editorViewModel.playheadMs.value + editorState.nudgeStepMs) }
                                 )
 
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -1155,10 +1070,10 @@ fun VideoWorkspace(
                 }
 
                 // Clean Export Panel (Fast Copy default + one-tap save to Videos/Music + collapsible More options)
-                ExportPanel(
+                if (keptSegments.isNotEmpty()) ExportPanel(
                     state = exportState,
-                    selection = selection,
-                    trimMode = editorState.trimMode,
+                    selection = editorState.effectiveKeepRange ?: selection,
+                    trimMode = if (editorState.cuts.isEmpty()) TrimMode.KEEP_SELECTION else TrimMode.REMOVE_SELECTION,
                     exportedDurationMs = editorState.exportedDurationMs,
                     metadata = metadataState.metadata,
                     viewModel = exportViewModel,
@@ -1183,7 +1098,7 @@ fun VideoWorkspace(
     if (isCroppingVisually) {
         CropEditorDialog(
             player = player,
-            playheadMs = editorState.playheadMs,
+            playheadState = editorViewModel.playheadMs,
             isPlaying = isPlaying,
             frameAspectRatio = videoAspect,
             rotationDegrees = userRotation,
@@ -1201,4 +1116,21 @@ fun VideoWorkspace(
             }
         )
     }
+}
+
+@Composable
+private fun PlayheadTimecode(
+    playhead: StateFlow<Long>,
+    durationMs: Long,
+    rotationDegrees: Int,
+    modifier: Modifier = Modifier
+) {
+    val positionMs by playhead.collectAsStateWithLifecycle()
+    val rotationTag = if (rotationDegrees != 0) "  ·  ↻$rotationDegrees°" else ""
+    Text(
+        "${Timecode.formatSeconds(positionMs)} / ${Timecode.formatSeconds(durationMs)}$rotationTag",
+        modifier,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.primary
+    )
 }

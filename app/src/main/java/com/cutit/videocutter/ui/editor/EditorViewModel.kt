@@ -19,8 +19,8 @@ import kotlin.math.roundToLong
 
 data class EditorUiState(
     val durationMs: Long = 0L,
-    val playheadMs: Long = 0L,
     val selection: TrimSelection? = null,
+    val keepRange: TrimSelection? = null,
     val cuts: List<TrimSelection> = emptyList(),
     val activeCutIndex: Int = 0,
     val trimMode: TrimMode = TrimMode.KEEP_SELECTION,
@@ -44,35 +44,18 @@ data class EditorUiState(
     val effectiveWindowEndMs: Long
         get() = if (windowEndMs > windowStartMs) windowEndMs else durationMs
 
-    val activeCuts: List<TrimSelection>
-        get() {
-            if (trimMode != TrimMode.REMOVE_SELECTION) return emptyList()
-            val list = cuts.toMutableList()
-            val sel = selection
-            if (sel != null) {
-                if (activeCutIndex in list.indices) {
-                    list[activeCutIndex] = sel
-                } else {
-                    list.add(sel)
-                }
-            }
-            return list
-        }
+    /** The source range and cuts remain independent when switching tools. */
+    val effectiveKeepRange: TrimSelection?
+        get() = if (trimMode == TrimMode.KEEP_SELECTION) selection else keepRange
+
+    val activeCuts: List<TrimSelection> get() = cuts
+
+    val keptSegments: List<TrimSelection>
+        get() = effectiveKeepRange?.let { computeKeptSegments(it, cuts) } ?: emptyList()
 
     val exportedDurationMs: Long
         get() {
-            val range = selection ?: return 0L
-            val baseMs = when (trimMode) {
-                TrimMode.KEEP_SELECTION -> range.durationMs
-                TrimMode.REMOVE_SELECTION -> {
-                    val allCuts = activeCuts
-                    if (allCuts.isEmpty()) {
-                        (durationMs - range.durationMs).coerceAtLeast(0L)
-                    } else {
-                        computeKeptSegments(durationMs, allCuts).sumOf { it.durationMs }
-                    }
-                }
-            }
+            val baseMs = keptSegments.sumOf { it.durationMs }
             return if (exportPlaybackSpeed > 0f) (baseMs / exportPlaybackSpeed).toLong() else baseMs
         }
 }
@@ -80,23 +63,40 @@ data class EditorUiState(
 class EditorViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(EditorUiState())
     val uiState: StateFlow<EditorUiState> = _uiState.asStateFlow()
-    private val undoStack = ArrayDeque<TrimSelection>()
+    private val _playheadMs = MutableStateFlow(0L)
+    val playheadMs: StateFlow<Long> = _playheadMs.asStateFlow()
+    private data class TrimSnapshot(
+        val selection: TrimSelection?,
+        val keepRange: TrimSelection?,
+        val cuts: List<TrimSelection>,
+        val activeCutIndex: Int,
+        val mode: TrimMode
+    )
+    private val undoStack = ArrayDeque<TrimSnapshot>()
+
+    private fun EditorUiState.snapshot() = TrimSnapshot(selection, keepRange, cuts, activeCutIndex, trimMode)
 
     fun resetForMedia() {
         undoStack.clear()
         _uiState.value = EditorUiState()
+        _playheadMs.value = 0L
     }
 
     fun setDuration(durationMs: Long) {
         if (durationMs <= 0L) return
+        val before = _uiState.value
+        if (before.durationMs == durationMs) return
+        undoStack.clear()
         _uiState.update { current ->
             if (current.durationMs == durationMs) current
             else {
-                undoStack.clear()
                 current.copy(
                     durationMs = durationMs,
-                    playheadMs = 0L,
                     selection = TrimSelection(0L, durationMs),
+                    keepRange = null,
+                    cuts = emptyList(),
+                    activeCutIndex = 0,
+                    trimMode = TrimMode.KEEP_SELECTION,
                     zoomLevel = 1f,
                     windowStartMs = 0L,
                     windowEndMs = durationMs,
@@ -106,11 +106,12 @@ class EditorViewModel : ViewModel() {
                 )
             }
         }
+        _playheadMs.value = 0L
     }
 
     /** Records the current selection once before a continuous drag or discrete edit. */
     fun recordUndoSnapshot() {
-        val current = _uiState.value.selection ?: return
+        val current = _uiState.value.snapshot()
         if (undoStack.lastOrNull() == current) return
         undoStack.addLast(current)
         while (undoStack.size > MAX_UNDO_STEPS) undoStack.removeFirst()
@@ -126,22 +127,26 @@ class EditorViewModel : ViewModel() {
         }
     }
 
+    private fun clampPlayheadToCurrentState() {
+        val current = _uiState.value
+        _playheadMs.value = clampPlayhead(_playheadMs.value, current.durationMs, current.selection, current.trimMode)
+    }
+
     fun undo() {
         val previous = undoStack.removeLastOrNull() ?: return
-        _uiState.update { current ->
-            val maxDur = current.durationMs
-            if (maxDur <= 0L) return@update current.copy(canUndo = undoStack.isNotEmpty())
-            val start = previous.startMs.coerceIn(0L, (maxDur - 1L).coerceAtLeast(0L))
-            val end = previous.endMs.coerceIn((start + 1L).coerceAtMost(maxDur), maxDur)
-            val restored = TrimSelection(start, end)
-            current.copy(
-                selection = restored,
-                playheadMs = clampPlayhead(current.playheadMs, maxDur, restored, current.trimMode),
+        _uiState.update {
+            it.copy(
+                selection = previous.selection,
+                keepRange = previous.keepRange,
+                cuts = previous.cuts,
+                activeCutIndex = previous.activeCutIndex,
+                trimMode = previous.mode,
                 canUndo = undoStack.isNotEmpty(),
                 startError = null,
                 endError = null
             )
         }
+        clampPlayheadToCurrentState()
     }
 
     private fun defaultMiddleSelection(durationMs: Long): TrimSelection {
@@ -157,52 +162,51 @@ class EditorViewModel : ViewModel() {
             if (current.durationMs <= 0L) current
             else {
                 val restored = if (current.trimMode == TrimMode.REMOVE_SELECTION) {
-                    defaultMiddleSelection(current.durationMs)
+                    defaultCutIn(current.effectiveKeepRange ?: TrimSelection(0L, current.durationMs))
                 } else {
                     TrimSelection(0L, current.durationMs)
                 }
-                val nextPlayhead = if (current.trimMode == TrimMode.REMOVE_SELECTION) {
-                    0L
-                } else {
-                    clampPlayhead(current.playheadMs, current.durationMs, restored, current.trimMode)
-                }
                 current.copy(
                     selection = restored,
-                    playheadMs = nextPlayhead,
+                    cuts = if (current.trimMode == TrimMode.REMOVE_SELECTION && current.activeCutIndex in current.cuts.indices)
+                        current.cuts.toMutableList().apply { this[current.activeCutIndex] = restored } else current.cuts,
                     canUndo = undoStack.isNotEmpty(),
                     startError = null,
                     endError = null
                 )
             }
         }
+        _playheadMs.value = _uiState.value.selection?.let { selection ->
+            if (_uiState.value.trimMode == TrimMode.REMOVE_SELECTION) 0L
+            else clampPlayhead(_playheadMs.value, _uiState.value.durationMs, selection, _uiState.value.trimMode)
+        } ?: 0L
     }
 
     fun setTrimMode(mode: TrimMode) {
         _uiState.update { current ->
-            if (current.trimMode == mode) current
-            else {
-                val updatedSelection = if (
-                    mode == TrimMode.REMOVE_SELECTION &&
-                    current.durationMs >= 4_000L &&
-                    current.selection != null &&
-                    current.selection.startMs == 0L &&
-                    current.selection.endMs == current.durationMs
-                ) {
-                    recordUndoSnapshot()
-                    defaultMiddleSelection(current.durationMs)
-                } else {
-                    current.selection
-                }
+            if (current.trimMode == mode || current.durationMs <= 0L) return@update current
+            if (mode == TrimMode.REMOVE_SELECTION) {
+                val keep = current.selection ?: return@update current
+                val index = current.activeCutIndex.coerceIn(0, (current.cuts.size - 1).coerceAtLeast(0))
+                val cut = current.cuts.getOrNull(index) ?: defaultCutIn(keep)
                 current.copy(
-                    trimMode = mode,
-                    selection = updatedSelection,
-                    playheadMs = clampPlayhead(current.playheadMs, current.durationMs, updatedSelection, mode),
-                    canUndo = undoStack.isNotEmpty(),
-                    startError = null,
-                    endError = null
+                    trimMode = mode, keepRange = keep, selection = cut, activeCutIndex = index,
+                    cuts = if (current.cuts.isEmpty()) listOf(cut) else current.cuts,
+                    startError = null, endError = null
+                )
+            } else {
+                current.copy(
+                    trimMode = mode, selection = current.keepRange ?: TrimSelection(0L, current.durationMs),
+                    startError = null, endError = null
                 )
             }
         }
+        clampPlayheadToCurrentState()
+    }
+
+    private fun defaultCutIn(keep: TrimSelection): TrimSelection {
+        val relative = defaultMiddleSelection(keep.durationMs)
+        return TrimSelection(keep.startMs + relative.startMs, keep.startMs + relative.endMs)
     }
 
     fun setNudgeStep(stepMs: Long) {
@@ -227,12 +231,12 @@ class EditorViewModel : ViewModel() {
 
     fun zoomIn() {
         val current = _uiState.value
-        setZoomWindow((current.zoomLevel * 2f).coerceAtMost(MAX_ZOOM), current.playheadMs)
+        setZoomWindow((current.zoomLevel * 2f).coerceAtMost(MAX_ZOOM), _playheadMs.value)
     }
 
     fun zoomOut() {
         val current = _uiState.value
-        setZoomWindow((current.zoomLevel / 2f).coerceAtLeast(1f), current.playheadMs)
+        setZoomWindow((current.zoomLevel / 2f).coerceAtLeast(1f), _playheadMs.value)
     }
 
     fun resetZoom() {
@@ -270,11 +274,8 @@ class EditorViewModel : ViewModel() {
     }
 
     fun setPlayhead(positionMs: Long) {
-        _uiState.update { current ->
-            current.copy(
-                playheadMs = clampPlayhead(positionMs, current.durationMs, current.selection, current.trimMode)
-            )
-        }
+        val current = _uiState.value
+        _playheadMs.value = clampPlayhead(positionMs, current.durationMs, current.selection, current.trimMode)
     }
 
     fun setStart(startMs: Long, recordUndo: Boolean = false) {
@@ -288,25 +289,41 @@ class EditorViewModel : ViewModel() {
     }
 
     private fun updateSelection(startMs: Long? = null, endMs: Long? = null) {
+        val current = _uiState.value
+        var updatedSelection: TrimSelection? = null
         _uiState.update { current ->
             val duration = current.durationMs
             if (duration <= 0L) return@update current
             val previous = current.selection ?: TrimSelection(0L, duration)
-            val start = (startMs ?: previous.startMs).coerceIn(0L, duration)
-            val end = (endMs ?: previous.endMs).coerceIn(0L, duration)
+            val bounds = if (current.trimMode == TrimMode.REMOVE_SELECTION) current.effectiveKeepRange else null
+            val lower = bounds?.startMs ?: 0L
+            val upper = bounds?.endMs ?: duration
+            val start = (startMs ?: previous.startMs).coerceIn(lower, upper)
+            val end = (endMs ?: previous.endMs).coerceIn(lower, upper)
             when {
                 startMs != null && start >= end -> current.copy(startError = "Start must be before end")
                 endMs != null && end <= start -> current.copy(endError = "End must be after start")
                 else -> {
                     val updated = TrimSelection(start, end)
+                    updatedSelection = updated
+                    val updatedCuts = if (current.trimMode == TrimMode.REMOVE_SELECTION) {
+                        current.cuts.toMutableList().apply {
+                            if (current.activeCutIndex in indices) this[current.activeCutIndex] = updated
+                            else add(updated)
+                        }
+                    } else current.cuts
                     current.copy(
                         selection = updated,
-                        playheadMs = clampPlayhead(current.playheadMs, duration, updated, current.trimMode),
+                        cuts = updatedCuts,
+                        activeCutIndex = if (current.trimMode == TrimMode.REMOVE_SELECTION && current.activeCutIndex !in updatedCuts.indices) updatedCuts.lastIndex else current.activeCutIndex,
                         startError = null,
                         endError = null
                     )
                 }
             }
+        }
+        updatedSelection?.let {
+            _playheadMs.value = clampPlayhead(_playheadMs.value, current.durationMs, it, current.trimMode)
         }
     }
 
@@ -335,77 +352,51 @@ class EditorViewModel : ViewModel() {
     fun addCut() {
         recordUndoSnapshot()
         _uiState.update { current ->
-            val sel = current.selection ?: return@update current
-            val newCuts = current.cuts.toMutableList()
-            if (current.activeCutIndex in newCuts.indices) {
-                newCuts[current.activeCutIndex] = sel
-            } else {
-                newCuts.add(sel)
-            }
-            val dur = current.durationMs
-            val nextStart = (sel.endMs + 2_000L).coerceIn(0L, (dur - 2_000L).coerceAtLeast(0L))
-            val nextEnd = (nextStart + 5_000L).coerceAtMost(dur)
-            val nextSel = if (nextEnd > nextStart) TrimSelection(nextStart, nextEnd) else defaultMiddleSelection(dur)
-            val nextIdx = newCuts.size
-
-            current.copy(
-                cuts = newCuts,
-                activeCutIndex = nextIdx,
-                selection = nextSel,
-                startError = null,
-                endError = null
-            )
+            val keep = current.effectiveKeepRange ?: return@update current
+            val cuts = current.cuts.toMutableList()
+            val selected = current.selection
+            if (cuts.isEmpty() && selected != null) cuts.add(selected)
+            val nextStart = (selected?.endMs ?: keep.startMs).coerceIn(keep.startMs, keep.endMs - 1L)
+            val nextEnd = (nextStart + 5_000L).coerceAtMost(keep.endMs)
+            val next = if (nextEnd > nextStart) TrimSelection(nextStart, nextEnd) else defaultCutIn(keep)
+            cuts.add(next)
+            current.copy(cuts = cuts, activeCutIndex = cuts.lastIndex, selection = next,
+                startError = null, endError = null)
         }
+        clampPlayheadToCurrentState()
     }
 
     fun selectCut(index: Int) {
         _uiState.update { current ->
-            if (index !in current.cuts.indices) current
-            else {
-                current.copy(
-                    activeCutIndex = index,
-                    selection = current.cuts[index],
-                    startError = null,
-                    endError = null
-                )
-            }
+            val cut = current.cuts.getOrNull(index) ?: return@update current
+            current.copy(activeCutIndex = index, selection = cut, startError = null, endError = null)
         }
+        clampPlayheadToCurrentState()
     }
 
     fun removeCutAt(index: Int) {
+        if (index !in _uiState.value.cuts.indices) return
         recordUndoSnapshot()
         _uiState.update { current ->
-            val newCuts = current.cuts.toMutableList()
-            if (index in newCuts.indices) {
-                newCuts.removeAt(index)
-            }
-            val nextIdx = (newCuts.size - 1).coerceAtLeast(0)
-            val nextSel = if (newCuts.isNotEmpty()) {
-                newCuts[nextIdx.coerceIn(newCuts.indices)]
-            } else {
-                defaultMiddleSelection(current.durationMs)
-            }
-            current.copy(
-                cuts = newCuts,
-                activeCutIndex = nextIdx,
-                selection = nextSel,
-                startError = null,
-                endError = null
-            )
+            val cuts = current.cuts.toMutableList().apply { removeAt(index) }
+            val nextIndex = index.coerceAtMost(cuts.lastIndex).coerceAtLeast(0)
+            val keep = current.effectiveKeepRange ?: return@update current
+            val next = if (current.trimMode == TrimMode.REMOVE_SELECTION) cuts.getOrNull(nextIndex) ?: defaultCutIn(keep) else current.selection
+            current.copy(cuts = cuts, activeCutIndex = nextIndex, selection = next,
+                startError = null, endError = null)
         }
+        clampPlayheadToCurrentState()
     }
 
     fun clearAllCuts() {
         recordUndoSnapshot()
         _uiState.update { current ->
-            current.copy(
-                cuts = emptyList(),
-                activeCutIndex = 0,
-                selection = defaultMiddleSelection(current.durationMs),
-                startError = null,
-                endError = null
-            )
+            val keep = current.effectiveKeepRange ?: return@update current
+            current.copy(cuts = emptyList(), activeCutIndex = 0,
+                selection = if (current.trimMode == TrimMode.REMOVE_SELECTION) defaultCutIn(keep) else current.selection,
+                startError = null, endError = null)
         }
+        clampPlayheadToCurrentState()
     }
 
     fun setCropRect(cropRect: CropRect?) {
@@ -473,10 +464,12 @@ class EditorViewModel : ViewModel() {
             current.copy(
                 durationMs = newTotalMs.coerceAtLeast(1L),
                 extraClips = updatedClips,
+                keepRange = null, cuts = emptyList(), activeCutIndex = 0, trimMode = TrimMode.KEEP_SELECTION,
                 selection = TrimSelection(0L, newTotalMs.coerceAtLeast(1L)),
                 windowEndMs = newTotalMs
             )
         }
+        clampPlayheadToCurrentState()
     }
 
     fun removeExtraClip(id: String) {
@@ -488,10 +481,12 @@ class EditorViewModel : ViewModel() {
             current.copy(
                 durationMs = newTotalMs.coerceAtLeast(1L),
                 extraClips = updatedClips,
+                keepRange = null, cuts = emptyList(), activeCutIndex = 0, trimMode = TrimMode.KEEP_SELECTION,
                 selection = TrimSelection(0L, newTotalMs.coerceAtLeast(1L)),
                 windowEndMs = newTotalMs
             )
         }
+        clampPlayheadToCurrentState()
     }
 
     /** Replaces the merge tail when its first clip is promoted to the primary source. */
@@ -501,8 +496,8 @@ class EditorViewModel : ViewModel() {
             current.copy(
                 extraClips = clips,
                 durationMs = 0L,
-                playheadMs = 0L,
                 selection = null,
+                keepRange = null, trimMode = TrimMode.KEEP_SELECTION,
                 cuts = emptyList(),
                 activeCutIndex = 0,
                 windowStartMs = 0L,
@@ -512,6 +507,7 @@ class EditorViewModel : ViewModel() {
                 endError = null
             )
         }
+        _playheadMs.value = 0L
     }
 
     fun clearExtraClips() {
@@ -521,10 +517,12 @@ class EditorViewModel : ViewModel() {
             current.copy(
                 durationMs = newTotalMs,
                 extraClips = emptyList(),
+                keepRange = null, cuts = emptyList(), activeCutIndex = 0, trimMode = TrimMode.KEEP_SELECTION,
                 selection = TrimSelection(0L, newTotalMs.coerceAtLeast(1L)),
                 windowEndMs = newTotalMs
             )
         }
+        clampPlayheadToCurrentState()
     }
 
     companion object {

@@ -5,8 +5,6 @@ plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     id("com.google.android.gms.oss-licenses-plugin")
-    alias(libs.plugins.google.gms.google.services)
-    alias(libs.plugins.google.firebase.crashlytics)
 }
 
 // Load keystore.properties if available
@@ -38,7 +36,7 @@ android {
     defaultConfig {
         applicationId = "com.cutit.videocutter"
         minSdk = 24
-        targetSdk = 35
+        targetSdk = 36
         versionCode = appVersionCode
         versionName = appVersionName
 
@@ -110,10 +108,10 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
-    implementation("com.google.android.gms:play-services-oss-licenses:17.1.0") {
-        exclude(group = "androidx.appcompat", module = "appcompat")
-    }
-    implementation(libs.firebase.crashlytics)
+    implementation("com.google.android.gms:play-services-oss-licenses:17.1.0")
+    // Avoid duplicate namespaces in the older transitive vector drawable manifests.
+    implementation("androidx.vectordrawable:vectordrawable:1.2.0")
+    implementation("androidx.vectordrawable:vectordrawable-animated:1.2.0")
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

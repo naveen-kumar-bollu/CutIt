@@ -3,6 +3,7 @@ package com.cutit.videocutter.media.engine
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import com.cutit.videocutter.media.metadata.ArtworkDecoder
 import com.arthenica.ffmpegkit.FFmpegKit
 import com.arthenica.ffmpegkit.FFmpegKitConfig
 import com.arthenica.ffmpegkit.FFprobeKit
@@ -25,6 +26,7 @@ import com.cutit.videocutter.domain.model.TrimSelection
 import com.cutit.videocutter.domain.model.computeKeptSegments
 import com.cutit.videocutter.domain.model.isCopyCompatibleWith
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -35,6 +37,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.util.Locale
 import java.util.UUID
+import kotlin.random.Random
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -87,41 +90,69 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
      * for visual timeline markers and lossless Fast Copy snapping.
      */
     override suspend fun probeKeyframes(sourceUri: Uri, maxCount: Int): List<Long> = withContext(Dispatchers.IO) {
-        runCatching {
+        val maxSamples = maxCount.coerceIn(2, 2_000)
+        val outputFile = File(appContext.cacheDir, "keyframes_${UUID.randomUUID()}.csv")
+        try {
             val input = FFmpegKitConfig.getSafParameterForRead(appContext, sourceUri)
-            if (input.isBlank()) return@runCatching emptyList()
-            val session = FFprobeKit.executeWithArguments(
+            if (input.isBlank()) return@withContext emptyList()
+            val returnCode = executeFfprobe(
                 arrayOf(
                     "-v", "error",
                     "-select_streams", "v:0",
                     "-show_entries", "packet=pts_time,flags",
                     "-of", "csv=p=0",
+                    "-o", outputFile.absolutePath,
                     input
                 )
             )
-            if (!ReturnCode.isSuccess(session.returnCode)) return@runCatching emptyList()
-            val raw = session.output.orEmpty()
-            val keyframes = mutableListOf<Long>()
-            raw.lineSequence().forEach { line ->
-                val parts = line.split(',')
-                if (parts.size >= 2 && parts[1].contains('K')) {
-                    val ptsSec = parts[0].trim().toDoubleOrNull()
-                    if (ptsSec != null && ptsSec >= 0.0) {
-                        val ms = (ptsSec * 1_000.0).toLong()
-                        if (keyframes.isEmpty() || ms > keyframes.last()) {
-                            keyframes.add(ms)
+            if (!ReturnCode.isSuccess(returnCode) || !outputFile.isFile) return@withContext emptyList()
+
+            // Stream the probe file and keep a bounded uniform reservoir, rather than retaining
+            // every packet line and every keyframe for multi-hour/high-frame-rate sources.
+            val sampleCapacity = maxSamples - 2
+            val samples = ArrayList<Long>(sampleCapacity)
+            val random = Random(0x43555449)
+            var seen = 0L
+            var first: Long? = null
+            var last: Long? = null
+            outputFile.bufferedReader().useLines { lines ->
+                lines.forEach { line ->
+                    val parts = line.split(',')
+                    if (parts.size >= 2 && parts[1].contains('K')) {
+                        val ptsSec = parts[0].trim().toDoubleOrNull()
+                        if (ptsSec != null && ptsSec >= 0.0) {
+                            val ms = (ptsSec * 1_000.0).toLong()
+                            if (last == null || ms > last!!) {
+                                if (first == null) first = ms
+                                last = ms
+                                seen++
+                                if (samples.size < sampleCapacity) samples.add(ms)
+                                else {
+                                    val slot = random.nextLong(seen)
+                                    if (slot < sampleCapacity) samples[slot.toInt()] = ms
+                                }
+                            }
                         }
                     }
                 }
             }
-            if (keyframes.size <= maxCount) keyframes
-            else {
-                // Downsample evenly when a very long video has thousands of keyframes.
-                val step = keyframes.size.toDouble() / maxCount
-                List(maxCount) { idx -> keyframes[(idx * step).toInt().coerceAtMost(keyframes.lastIndex)] }
-            }
-        }.getOrDefault(emptyList())
+            (samples + listOfNotNull(first, last)).distinct().sorted()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            emptyList()
+        } finally {
+            outputFile.delete()
+        }
     }
+
+    private suspend fun executeFfprobe(arguments: Array<String>): com.arthenica.ffmpegkit.ReturnCode =
+        suspendCancellableCoroutine { continuation ->
+            val session = FFprobeKit.executeWithArgumentsAsync(arguments, { completed ->
+                if (continuation.isActive) continuation.resume(completed.returnCode)
+            })
+            continuation.invokeOnCancellation { FFmpegKit.cancel(session.sessionId) }
+        }
 
     private fun detectSourceContainer(uri: Uri, formatNames: List<String>): OutputContainer? {
         val mimeType = appContext.contentResolver.getType(uri)?.lowercase()
@@ -217,18 +248,12 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         val hasExtraAudio = extraAnalyses.any { analysis -> analysis.streams.any { it.type == MediaStreamType.AUDIO } }
         val hasAnyAudio = hasAudio || hasExtraAudio
 
-        val cutsList = if (request.cuts.isNotEmpty()) {
-            request.cuts
-        } else if (request.trimMode == TrimMode.REMOVE_SELECTION) {
-            listOf(request.selection)
+        // New requests carry the kept range plus cuts in source timeline coordinates.
+        // Retain support for older queued remove-only requests.
+        val keptSegments = if (request.trimMode == TrimMode.REMOVE_SELECTION) {
+            computeKeptSegments(projectDurationMs, request.cuts.ifEmpty { listOf(request.selection) })
         } else {
-            emptyList()
-        }
-
-        val keptSegments = if (cutsList.isNotEmpty()) {
-            computeKeptSegments(projectDurationMs, cutsList)
-        } else {
-            listOf(request.selection)
+            computeKeptSegments(request.selection, request.cuts)
         }
 
         require(keptSegments.isNotEmpty()) {
@@ -487,8 +512,8 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                                 }
                             }
 
-                            if (extAudioInput != null && request.externalAudio != null) {
-                                val ext = request.externalAudio
+                            if (extAudioInput != null) {
+                                val ext = request.externalAudio!!
                                 val startSec = seconds(ext.startMs)
                                 val audioMaxDurMs = (ext.endMs.takeIf { it > ext.startMs } ?: ext.durationMs) - ext.startMs
                                 val trimDurMs = minOf(audioMaxDurMs, targetProgressDurationMs)
@@ -671,7 +696,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
             retriever.setDataSource(appContext, sourceUri)
             val pic = retriever.embeddedPicture
             if (pic != null && pic.isNotEmpty()) {
-                val bitmap = android.graphics.BitmapFactory.decodeByteArray(pic, 0, pic.size) ?: return null
+                val bitmap = ArtworkDecoder.decode(pic) ?: return null
                 val file = File(appContext.cacheDir, "artwork_${UUID.randomUUID()}.jpg")
                 try {
                     val encoded = java.io.FileOutputStream(file).use { output ->

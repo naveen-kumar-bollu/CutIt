@@ -1,0 +1,117 @@
+0:46 Activity
+0:46 Activity Compose
+0:46 Activity Kotlin Extensions
+0:46 Experimental annotation
+0:46 Annotation
+0:46 Android Arch-Common
+0:46 Android Arch-Runtime
+0:46 AndroidX Autofill
+0:46 collections
+0:46 Collections Kotlin Extensions
+0:46 Compose Animation
+0:46 Compose Animation Core
+0:46 Compose Foundation
+0:46 Compose Layouts
+0:46 Compose Material Ripple
+0:46 Compose Material3 Components
+0:46 Compose Runtime
+0:46 Compose Runtime Annotation
+0:46 Compose Runtime Retain
+0:46 Compose Saveable
+0:46 Compose UI
+0:46 Compose Geometry
+0:46 Compose Graphics
+0:46 Compose UI Text
+0:46 Compose UI Preview Tooling
+0:46 Compose Unit
+0:46 Compose Util
+0:46 AndroidX Futures
+0:46 AndroidX Futures Kotlin Extensions
+0:46 Core
+0:46 Core Kotlin Extensions
+0:46 androidx.core:core-viewtree
+0:46 Android Support Library Custom View
+0:46 androidx.customview:poolingcontainer
+0:46 Android Support Library Document File
+0:46 Android Support DynamicAnimation
+0:46 Emoji2
+0:46 Android Support ExifInterface
+0:46 Android Support Library fragment
+0:46 Android Graphics Path
+0:46 Android Support Library Interpolators
+0:46 Android Support Library core utils
+0:46 Lifecycle-Common for Java 8
+0:46 Lifecycle-Common
+0:46 Lifecycle LiveData
+0:46 Lifecycle LiveData Core
+0:46 LiveData Core Kotlin Extensions
+0:46 Lifecycle Process
+0:46 Lifecycle Runtime
+0:46 Lifecycle Runtime Compose
+0:46 Lifecycle Kotlin Extensions
+0:46 Lifecycle Service
+0:46 Lifecycle ViewModel
+0:46 Lifecycle ViewModel
+0:46 Lifecycle ViewModel Compose
+0:46 Lifecycle ViewModel Kotlin Extensions
+0:46 Lifecycle ViewModel with SavedState
+0:46 Android Support Library loader
+0:46 Android Support Library Local Broadcast Manager
+0:46 Media
+0:46 Media3 common module
+0:46 Media3 Container module
+0:46 Media3 database module
+0:46 Media3 DataSource module
+0:46 Media3 decoder module
+0:46 Media3 ExoPlayer module
+0:46 Media3 Extractor module
+0:46 Media3 UI module
+0:46 Android Support Library Print
+0:46 Profile Installer
+0:46 Android Support RecyclerView
+0:46 Room-Common
+0:46 Room-Runtime
+0:46 Saved State
+0:46 Saved State Compose
+0:46 SavedState Kotlin Extensions
+0:46 SQLite
+0:46 SQLite Framework Integration
+0:46 Android App Startup Runtime
+0:46 Android Tracing
+0:46 Android Tracing Runtime Kotlin Extensions
+0:46 Transition
+0:46 VersionedParcelable
+0:46 Android Support Library View Pager
+0:46 WindowManager
+0:46 WindowManager Core
+0:46 WorkManager Runtime
+0:46 WorkManager Kotlin Extensions
+48:44 smart-exception-common
+48:44 smart-exception-java
+94:47 play-services-base
+143:1096 Animal Sniffer
+1241:1892 Checker Framework Annotations
+3135:11357 Error Prone
+14494:11358 Guava JDK5
+25854:11362 Guava JDK7
+37218:81008 J2ObjC
+118228:1602 JSR 305
+14494:11358 JSpecify
+119832:11307 JsInterop Annotations
+131141:105133 Kotlin
+3135:11357 Kotlin coroutines
+14494:11358 SafeParcelable library
+236276:10695 apksig
+14494:11358 gsfclient
+246973:9116 java_annotations
+256091:11356 kotlinx_atomicfu
+94:47 play-services-basement
+94:47 play-services-oss-licenses
+94:47 play-services-tasks
+267449:64 FFmpegKit Full — Maintained Drop-in Replacement (ffmpeg-kit for Android, SDK 35, 16 KB)
+267515:47 JetBrains Java Annotations
+0:46 Kotlin Stdlib
+267515:47 kotlinx-coroutines-android
+267515:47 kotlinx-coroutines-core
+267515:47 kotlinx-serialization-core
+0:46 JSpecify annotations

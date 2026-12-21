@@ -64,8 +64,9 @@ class ExportWorker(
 
         saveHistory(ExportHistoryItem.STATUS_RUNNING, 0, "Preparing export")
         return try {
-            // Gracefully ignore Android 12+ background foreground-service restrictions so exports still finish.
-            runCatching { setForeground(foregroundInfo("Preparing export", 0)) }
+            // Foreground promotion is required for reliable long-running local media processing.
+            // If Android rejects it, fail visibly instead of silently running as killable background work.
+            setForeground(foregroundInfo("Preparing export", 0))
             var completed = false
             var lastNotifiedPercent = -1
             var lastUpdateElapsedMs = 0L
@@ -83,7 +84,7 @@ class ExportWorker(
                             val statusText = if (event.speed != null) "Exporting · $percent% (${event.speed})" else "Exporting · $percent%"
                             setProgress(workDataOf(KEY_PROGRESS to percent, KEY_STATUS to statusText))
                             saveHistory(ExportHistoryItem.STATUS_RUNNING, percent, statusText)
-                            runCatching { setForeground(foregroundInfo(statusText, percent)) }
+                            setForeground(foregroundInfo(statusText, percent))
                         }
                     }
                     ExportEvent.Completed -> completed = true
@@ -108,7 +109,6 @@ class ExportWorker(
             saveHistory(ExportHistoryItem.STATUS_CANCELLED, 0, "Export cancelled")
             throw cancelled
         } catch (error: Exception) {
-            com.google.firebase.crashlytics.FirebaseCrashlytics.getInstance().recordException(error)
             deletePartialOutput(outputUri)
             saveHistory(ExportHistoryItem.STATUS_FAILED, 0, error.message ?: "Export failed")
             Result.failure(workDataOf(KEY_ERROR to (error.message ?: "Export failed")))

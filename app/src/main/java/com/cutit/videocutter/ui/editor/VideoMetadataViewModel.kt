@@ -14,6 +14,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 data class VideoMetadataUiState(
     val isLoading: Boolean = false,
@@ -43,13 +45,18 @@ class VideoMetadataViewModel(private val repository: VideoMetadataRepository) : 
             _uiState.value = VideoMetadataUiState(isLoading = true)
             try {
                 val metadata = repository.inspect(uri)
-                val amplitudes = runCatching { repository.loadAudioAmplitudes(uri, count = 120) }.getOrDefault(emptyList())
+                currentCoroutineContext().ensureActive()
+                val amplitudes = repository.loadAudioAmplitudes(uri, count = 120)
+                currentCoroutineContext().ensureActive()
+                if (loadedUri != uri) return@launch
                 loadedMetadata = metadata
                 _uiState.value = VideoMetadataUiState(metadata = metadata, audioAmplitudes = amplitudes)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                _uiState.value = VideoMetadataUiState(error = error.message ?: "Unable to inspect this video")
+                if (loadedUri == uri) {
+                    _uiState.value = VideoMetadataUiState(error = error.message ?: "Unable to inspect this video")
+                }
             }
         }
     }

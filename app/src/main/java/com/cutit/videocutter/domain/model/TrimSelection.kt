@@ -10,45 +10,22 @@ data class TrimSelection(val startMs: Long, val endMs: Long) {
     val durationMs: Long get() = endMs - startMs
 }
 
-/**
- * Computes the remaining kept video segments given total video duration
- * and a list of cut out (removed) ranges.
- */
-fun computeKeptSegments(durationMs: Long, cuts: List<TrimSelection>): List<TrimSelection> {
-    if (durationMs <= 0L) return emptyList()
-    if (cuts.isEmpty()) return listOf(TrimSelection(0L, durationMs))
-
-    val validCuts = cuts
-        .map { TrimSelection(it.startMs.coerceIn(0L, durationMs), it.endMs.coerceIn(0L, durationMs)) }
-        .filter { it.durationMs > 0L }
-        .sortedBy { it.startMs }
-
-    if (validCuts.isEmpty()) return listOf(TrimSelection(0L, durationMs))
-
-    val mergedCuts = mutableListOf<TrimSelection>()
-    for (cut in validCuts) {
-        val last = mergedCuts.lastOrNull()
-        if (last == null || cut.startMs > last.endMs) {
-            mergedCuts.add(cut)
-        } else {
-            mergedCuts[mergedCuts.lastIndex] = TrimSelection(last.startMs, maxOf(last.endMs, cut.endMs))
-        }
-    }
-
+/** Subtract cuts from the kept source range. Overlapping cuts are merged implicitly. */
+fun computeKeptSegments(keepRange: TrimSelection, cuts: List<TrimSelection>): List<TrimSelection> {
+    val relevant = cuts.mapNotNull { cut ->
+        val start = maxOf(keepRange.startMs, cut.startMs)
+        val end = minOf(keepRange.endMs, cut.endMs)
+        if (end > start) TrimSelection(start, end) else null
+    }.sortedBy { it.startMs }
     val kept = mutableListOf<TrimSelection>()
-    var cursor = 0L
-
-    for (cut in mergedCuts) {
-        if (cut.startMs > cursor) {
-            kept.add(TrimSelection(cursor, cut.startMs))
-        }
+    var cursor = keepRange.startMs
+    for (cut in relevant) {
+        if (cut.startMs > cursor) kept.add(TrimSelection(cursor, cut.startMs))
         cursor = maxOf(cursor, cut.endMs)
     }
-
-    if (cursor < durationMs) {
-        kept.add(TrimSelection(cursor, durationMs))
-    }
-
+    if (cursor < keepRange.endMs) kept.add(TrimSelection(cursor, keepRange.endMs))
     return kept
 }
 
+fun computeKeptSegments(durationMs: Long, cuts: List<TrimSelection>): List<TrimSelection> =
+    if (durationMs <= 0L) emptyList() else computeKeptSegments(TrimSelection(0L, durationMs), cuts)

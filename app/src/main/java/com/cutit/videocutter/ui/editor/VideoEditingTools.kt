@@ -1,6 +1,9 @@
 package com.cutit.videocutter.ui.editor
 
 import android.net.Uri
+import android.content.Context
+import android.media.MediaMetadataRetriever
+import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -37,6 +40,7 @@ import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -47,6 +51,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.cutit.videocutter.domain.model.CanvasAspectRatio
 import com.cutit.videocutter.domain.model.CropRect
 import com.cutit.videocutter.domain.model.ExternalAudioMode
@@ -250,6 +257,7 @@ private fun AudioAndBgmPanel(
     viewModel: EditorViewModel
 ) {
     val context = LocalContext.current
+    val pickerScope = rememberCoroutineScope()
     val audioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -260,27 +268,17 @@ private fun AudioAndBgmPanel(
                 android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
         }
-        val name = runCatching {
-            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { if (it.moveToFirst()) it.getString(0) else null }
-        }.getOrNull() ?: uri.lastPathSegment ?: "Background Music"
-
-        val dur = runCatching {
-            val retriever = android.media.MediaMetadataRetriever()
-            retriever.setDataSource(context, uri)
-            val durStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
-            retriever.release()
-            durStr?.toLongOrNull() ?: 0L
-        }.getOrDefault(0L)
-
-        viewModel.setExternalAudio(
-            ExternalAudioTrack(
-                uri = uri.toString(),
-                displayName = name,
-                durationMs = dur,
-                endMs = dur
+        pickerScope.launch {
+            val media = inspectPickedMedia(context.applicationContext, uri, "Background Music")
+            viewModel.setExternalAudio(
+                ExternalAudioTrack(
+                    uri = uri.toString(),
+                    displayName = media.name,
+                    durationMs = media.durationMs,
+                    endMs = media.durationMs
+                )
             )
-        )
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -399,6 +397,7 @@ private fun MultiClipMergePanel(
     onRemovePrimaryClip: () -> Unit
 ) {
     val context = LocalContext.current
+    val pickerScope = rememberCoroutineScope()
     val videoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
@@ -409,26 +408,16 @@ private fun MultiClipMergePanel(
                 android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
         }
-        val name = runCatching {
-            context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { if (it.moveToFirst()) it.getString(0) else null }
-        }.getOrNull() ?: uri.lastPathSegment ?: "Video Clip"
-
-        val dur = runCatching {
-            val retriever = android.media.MediaMetadataRetriever()
-            retriever.setDataSource(context, uri)
-            val durStr = retriever.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)
-            retriever.release()
-            durStr?.toLongOrNull() ?: 0L
-        }.getOrDefault(0L)
-
-        viewModel.addExtraClip(
-            ExtraClipItem(
-                uri = uri.toString(),
-                displayName = name,
-                durationMs = dur
+        pickerScope.launch {
+            val media = inspectPickedMedia(context.applicationContext, uri, "Video Clip")
+            viewModel.addExtraClip(
+                ExtraClipItem(
+                    uri = uri.toString(),
+                    displayName = media.name,
+                    durationMs = media.durationMs
+                )
             )
-        )
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -502,3 +491,24 @@ private fun MultiClipMergePanel(
         }
     }
 }
+
+private data class PickedMediaInfo(val name: String, val durationMs: Long)
+
+/** Provider queries and metadata extraction can block, so keep both off the Compose main thread. */
+private suspend fun inspectPickedMedia(context: Context, uri: Uri, fallbackName: String): PickedMediaInfo =
+    withContext(Dispatchers.IO) {
+        val name = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+        }.getOrNull()?.takeIf(String::isNotBlank) ?: uri.lastPathSegment ?: fallbackName
+        val durationMs = runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, uri)
+                retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            } finally {
+                retriever.release()
+            }
+        }.getOrDefault(0L)
+        PickedMediaInfo(name, durationMs)
+    }

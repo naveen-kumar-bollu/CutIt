@@ -29,6 +29,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -449,7 +450,12 @@ class ExportViewModel(
     private fun observeWork(id: UUID) {
         if (workObserverJobs[id]?.isActive == true) return
         workObserverJobs[id] = viewModelScope.launch {
-            workManager.getWorkInfoByIdFlow(id).collect { info ->
+            val observerJob = coroutineContext[Job]
+            try {
+                workManager.getWorkInfoByIdFlow(id).transformWhile { info ->
+                    emit(info)
+                    info == null || !info.state.isFinished
+                }.collect { info ->
                 if (info == null) {
                     historyRepository.items.value.firstOrNull { it.workId == id.toString() }?.let { item ->
                         if (item.isActive) historyRepository.upsert(
@@ -498,6 +504,9 @@ class ExportViewModel(
                         }
                     }
                 }
+                }
+            } finally {
+                if (workObserverJobs[id] === observerJob) workObserverJobs.remove(id)
             }
         }
     }

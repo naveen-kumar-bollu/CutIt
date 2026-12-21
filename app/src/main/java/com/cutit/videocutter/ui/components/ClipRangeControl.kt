@@ -12,6 +12,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -36,6 +37,7 @@ import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
 import com.cutit.videocutter.domain.timecode.Timecode
 import com.cutit.videocutter.media.metadata.VideoThumbnail
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -48,7 +50,7 @@ import kotlin.math.roundToInt
 fun ClipRangeControl(
     durationMs: Long,
     selection: TrimSelection,
-    playheadMs: Long,
+    playheadState: StateFlow<Long>,
     trimMode: TrimMode = TrimMode.KEEP_SELECTION,
     cuts: List<TrimSelection> = emptyList(),
     windowStartMs: Long = 0L,
@@ -65,6 +67,7 @@ fun ClipRangeControl(
     onZoomChange: (Float, Long) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
+    val playheadMs by playheadState.collectAsStateWithLifecycle()
     val haptic = LocalHapticFeedback.current
     val currentSelection by rememberUpdatedState(selection)
     val currentPlayhead by rememberUpdatedState(playheadMs)
@@ -293,6 +296,18 @@ fun ClipRangeControl(
                         topLeft = Offset(endX, trackRect.top),
                         size = Size(trackRect.right - endX, trackRect.height)
                     )
+                }
+                // Show removed portions inside the kept range in either editing mode.
+                for (cut in cuts) {
+                    val left = maxOf(startX, xAt(cut.startMs)).coerceIn(trackRect.left, trackRect.right)
+                    val right = minOf(endX, xAt(cut.endMs)).coerceIn(trackRect.left, trackRect.right)
+                    if (right > left) {
+                        drawRect(
+                            color = removeColor.copy(alpha = 0.55f),
+                            topLeft = Offset(left, trackRect.top),
+                            size = Size(right - left, trackRect.height)
+                        )
+                    }
                 }
                 val railThickness = 3.dp.toPx()
                 drawRect(color = keepColor, topLeft = Offset(startX, trackRect.top), size = Size((endX - startX).coerceAtLeast(2f), railThickness))

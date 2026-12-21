@@ -6,4 +6,7 @@
         <item name="android:statusBarColor">#0E0E10</item>
         <item name="android:navigationBarColor">#0E0E10</item>
     </style>
+    <style name="Theme.CutIt.Licenses" parent="Theme.AppCompat">
+        <item name="android:statusBarColor">#0E0E10</item>
+    </style>
 </resources>
