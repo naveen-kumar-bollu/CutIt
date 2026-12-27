@@ -5,6 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.view.TextureView
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -178,6 +179,10 @@ fun HomeScreen(
     val exportViewModel: ExportViewModel = viewModel(factory = exportFactory)
     val exportState by exportViewModel.uiState.collectAsStateWithLifecycle()
     val appSettings = remember(context) { AppSettings(context) }
+
+    BackHandler(enabled = videoUri != null && !showLicensesDialog) {
+        videoUri = null
+    }
 
     LaunchedEffect(incomingVideoUri) {
         if (incomingVideoUri != null) {
@@ -469,8 +474,9 @@ fun HomeScreen(
                 label = "Workspace vs Empty"
             ) { isVideoLoaded ->
                 if (isVideoLoaded) {
-                    VideoWorkspace(
-                        videoUri = videoUri!!,
+                    val activeVideoUri = videoUri
+                    if (activeVideoUri != null) VideoWorkspace(
+                        videoUri = activeVideoUri,
                         editorState = editorState,
                         metadataState = metadataState,
                         metadataRepository = metadataRepository,
@@ -498,6 +504,7 @@ fun HomeScreen(
                         },
                         modifier = Modifier.fillMaxSize()
                     )
+                    else Spacer(Modifier.fillMaxSize())
                 } else {
                     Box(
                         modifier = Modifier.fillMaxSize(),
