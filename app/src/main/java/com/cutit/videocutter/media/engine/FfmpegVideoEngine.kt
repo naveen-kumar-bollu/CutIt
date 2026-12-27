@@ -29,12 +29,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
+import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 import kotlin.random.Random
@@ -45,9 +48,16 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
     private val appContext = context.applicationContext
 
     override suspend fun inspect(sourceUri: Uri): MediaAnalysis = withContext(Dispatchers.IO) {
-        val input = FFmpegKitConfig.getSafParameterForRead(appContext, sourceUri)
+        val input = inputParameter(sourceUri)
         require(input.isNotBlank()) { "Could not open the selected video" }
-        val session = FFprobeKit.getMediaInformation(input)
+        var session = FFprobeKit.getMediaInformation(input)
+        if (!ReturnCode.isSuccess(session.returnCode) && sourceUri.scheme == "content") {
+            // Some document providers expose a non-seekable stream. MP4/MOV probing needs
+            // seeking to the moov atom, so retry from a cache file only after SAF probing fails.
+            val localInput = copySourceToFallbackCache(sourceUri)
+            session = FFprobeKit.getMediaInformation(localInput.absolutePath)
+            if (!ReturnCode.isSuccess(session.returnCode)) localInput.delete()
+        }
         check(ReturnCode.isSuccess(session.returnCode)) {
             session.failStackTrace ?: session.output ?: "FFprobe could not inspect this video"
         }
@@ -85,6 +95,69 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         )
     }
 
+    /** Uses a seekable cached copy after SAF probing fails for a content provider stream. */
+    private fun inputParameter(uri: Uri): String {
+        if (uri.scheme == "file") return uri.path.orEmpty()
+        val cached = fallbackCacheFile(uri)
+        if (uri.scheme == "content" && cached.isFile && cached.length() > 0L) {
+            return cached.absolutePath
+        }
+        return FFmpegKitConfig.getSafParameterForRead(appContext, uri)
+    }
+
+    private suspend fun copySourceToFallbackCache(uri: Uri): File = withContext(Dispatchers.IO) {
+        val directory = File(appContext.cacheDir, "ffmpeg-inputs")
+        check(directory.exists() || directory.mkdirs()) { "Could not create video cache" }
+        val now = System.currentTimeMillis()
+        directory.listFiles().orEmpty()
+            .filter { now - it.lastModified() > FALLBACK_CACHE_MAX_AGE_MS }
+            .forEach { it.delete() }
+        val sourceSize = runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getLong(0).takeIf { it > 0L } else null
+                }
+        }.getOrNull()
+        if (sourceSize != null) {
+            check(sourceSize + FALLBACK_CACHE_FREE_SPACE_RESERVE_BYTES < directory.usableSpace) {
+                "Not enough free space to safely read this video. Free space or choose another file."
+            }
+        }
+
+        val cached = fallbackCacheFile(uri)
+        val temporary = File(directory, "${cached.name}.partial")
+        temporary.delete()
+        try {
+            val input = appContext.contentResolver.openInputStream(uri)
+                ?: error("Could not reopen the selected video")
+            input.use { source ->
+                temporary.outputStream().buffered(COPY_BUFFER_SIZE).use { target ->
+                    val buffer = ByteArray(COPY_BUFFER_SIZE)
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val count = source.read(buffer)
+                        if (count < 0) break
+                        target.write(buffer, 0, count)
+                    }
+                }
+            }
+            check(temporary.length() > 0L) { "The selected video is empty" }
+            cached.delete()
+            check(temporary.renameTo(cached)) { "Could not cache the selected video" }
+            cached
+        } catch (error: Exception) {
+            temporary.delete()
+            throw error
+        }
+    }
+
+    private fun fallbackCacheFile(uri: Uri): File {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(uri.toString().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return File(File(appContext.cacheDir, "ffmpeg-inputs"), "$digest.media")
+    }
+
     /**
      * Reads video packet headers (without decoding frames) to locate exact keyframe timestamps
      * for visual timeline markers and lossless Fast Copy snapping.
@@ -93,7 +166,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         val maxSamples = maxCount.coerceIn(2, 2_000)
         val outputFile = File(appContext.cacheDir, "keyframes_${UUID.randomUUID()}.csv")
         try {
-            val input = FFmpegKitConfig.getSafParameterForRead(appContext, sourceUri)
+            val input = inputParameter(sourceUri)
             if (input.isBlank()) return@withContext emptyList()
             val returnCode = executeFfprobe(
                 arrayOf(
@@ -352,17 +425,17 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                     }
                 )
             } else {
-                val input0 = FFmpegKitConfig.getSafParameterForRead(appContext, Uri.parse(request.inputUri))
+                val input0 = inputParameter(Uri.parse(request.inputUri))
                 check(input0.isNotBlank()) { "Could not access the selected input document" }
 
                 val extraInputs = request.extraInputUris.map { uriStr ->
-                    FFmpegKitConfig.getSafParameterForRead(appContext, Uri.parse(uriStr))
+                    inputParameter(Uri.parse(uriStr))
                         .takeIf(String::isNotBlank)
                         ?: error("Could not access one of the added merge clips")
                 }
 
                 val extAudioInput = request.externalAudio?.uri?.let { uriStr ->
-                    FFmpegKitConfig.getSafParameterForRead(appContext, Uri.parse(uriStr)).takeIf(String::isNotBlank)
+                    inputParameter(Uri.parse(uriStr)).takeIf(String::isNotBlank)
                 }
                 val includeAudioArtwork = isAudioOnly && artworkFile?.isFile == true &&
                     request.outputContainer in setOf(OutputContainer.MP3, OutputContainer.M4A)
@@ -403,7 +476,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                             addAll(listOf("-ss", seconds(rangeStartMs), "-t", seconds(rangeDurMs)))
                             addAll(listOf("-map", "0:a", "-map", "1:v"))
                             addAll(listOf("-c:a", "copy", "-c:v", "copy", "-disposition:v", "attached_pic"))
-                            addAll(listOf("-metadata:s:v:0", "title=Album cover", "-metadata:s:v:0", "comment=Cover (front)"))
+                            addAll(listOf("-metadata:s:v:0", "title=Album cover", "-metadata:s:v:0", "comment=Cover (Front)"))
                             if (request.outputContainer == OutputContainer.MP3) {
                                 addAll(listOf("-id3v2_version", "3"))
                             }
@@ -548,12 +621,13 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                         }
                         if (includeAudioArtwork) {
                             addAll(listOf("-map", "$artworkInputIndex:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic"))
-                            addAll(listOf("-metadata:s:v:0", "title=Album cover", "-metadata:s:v:0", "comment=Cover (front)"))
+                            addAll(listOf("-metadata:s:v:0", "title=Album cover", "-metadata:s:v:0", "comment=Cover (Front)"))
                             if (request.outputContainer == OutputContainer.MP3) {
                                 addAll(listOf("-id3v2_version", "3"))
                             }
                         }
 
+                        addAll(listOf("-map_metadata", "0"))
                         addAll(listOf("-avoid_negative_ts", "make_zero"))
                     }
 
@@ -622,7 +696,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
             for ((index, segment) in keptSegments.withIndex()) {
                 val partFile = File(tempDir, "part$index.$ext")
                 partFiles.add(partFile)
-                val inputParam = FFmpegKitConfig.getSafParameterForRead(appContext, Uri.parse(request.inputUri))
+                val inputParam = inputParameter(Uri.parse(request.inputUri))
                 check(inputParam.isNotBlank()) { "Could not access input document" }
                 val segArgs = buildList {
                     addAll(listOf("-hide_banner", "-nostdin", "-y"))
@@ -652,7 +726,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                     addAll(listOf("-i", artworkFile.absolutePath))
                     addAll(listOf("-map", "0:a", "-map", "1:v"))
                     addAll(listOf("-c:a", "copy", "-c:v", "copy", "-disposition:v", "attached_pic"))
-                    addAll(listOf("-metadata:s:v:0", "title=Album cover", "-metadata:s:v:0", "comment=Cover (front)"))
+                    addAll(listOf("-metadata:s:v:0", "title=Album cover", "-metadata:s:v:0", "comment=Cover (Front)"))
                     if (request.outputContainer == OutputContainer.MP3) {
                         addAll(listOf("-id3v2_version", "3"))
                     }
@@ -915,6 +989,8 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
     companion object {
         private const val DURATION_TOLERANCE_MS = 1_500L
         private const val COPY_BUFFER_SIZE = 1024 * 1024
+        private const val FALLBACK_CACHE_FREE_SPACE_RESERVE_BYTES = 64L * 1024L * 1024L
+        private const val FALLBACK_CACHE_MAX_AGE_MS = 3L * 24L * 60L * 60L * 1_000L
         private const val MAX_FFMPEG_ERROR_CHARS = 3_000
     }
 }

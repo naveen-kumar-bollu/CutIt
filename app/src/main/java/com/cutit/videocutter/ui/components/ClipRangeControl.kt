@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -68,8 +70,9 @@ fun ClipRangeControl(
     modifier: Modifier = Modifier
 ) {
     val playheadMs by playheadState.collectAsStateWithLifecycle()
+    var dragSelection by remember(selection) { mutableStateOf(selection) }
     val haptic = LocalHapticFeedback.current
-    val currentSelection by rememberUpdatedState(selection)
+    val currentSelection by rememberUpdatedState(dragSelection)
     val currentPlayhead by rememberUpdatedState(playheadMs)
     val currentTrimMode by rememberUpdatedState(trimMode)
     val currentWindowStart by rememberUpdatedState(windowStartMs)
@@ -127,7 +130,9 @@ fun ClipRangeControl(
                     val endX = xAt(currentSelection.endMs)
                     val playheadX = xAt(currentPlayhead)
                     val downX = down.position.x
-                    val handleTolerance = 28.dp.toPx()
+                    // Broad hit targets make the narrow visual handles easy to grab,
+                    // especially when the source is long and the selected range is small.
+                    val handleTolerance = 54.dp.toPx()
                     val playheadTolerance = 22.dp.toPx()
 
                     val startDist = abs(downX - startX)
@@ -135,15 +140,22 @@ fun ClipRangeControl(
                     val playheadDist = abs(downX - playheadX)
 
                     val target = when {
-                        playheadDist <= playheadTolerance && playheadDist < minOf(startDist, endDist) -> 2
                         minOf(startDist, endDist) <= handleTolerance -> if (startDist <= endDist) 0 else 1
+                        playheadDist <= playheadTolerance -> 2
                         else -> 2
+                    }
+                    val dragOffset = when (target) {
+                        0 -> downX - startX
+                        1 -> downX - endX
+                        else -> 0f
                     }
 
                     if (target == 0 || target == 1) {
                         currentOnDragStart()
                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     }
+                    val initialSelection = currentSelection
+                    var workingSelection = initialSelection
 
                     var lastSnappedKeyframe: Long? = null
 
@@ -168,12 +180,18 @@ fun ClipRangeControl(
                         when (target) {
                             0 -> {
                                 val snapped = maybeSnapToKeyframe(value)
-                                currentOnStartChange(snapped.coerceIn(0L, (currentSelection.endMs - 1L).coerceAtLeast(0L)))
+                                val startMs = snapped.coerceIn(0L, (workingSelection.endMs - 1L).coerceAtLeast(0L))
+                                workingSelection = workingSelection.copy(startMs = startMs)
+                                dragSelection = workingSelection
                             }
-                            1 -> currentOnEndChange(value.coerceIn((currentSelection.startMs + 1L).coerceAtMost(durationMs), durationMs))
+                            1 -> {
+                                val endMs = value.coerceIn((workingSelection.startMs + 1L).coerceAtMost(durationMs), durationMs)
+                                workingSelection = workingSelection.copy(endMs = endMs)
+                                dragSelection = workingSelection
+                            }
                             else -> {
                                 val clamped = if (currentTrimMode == TrimMode.KEEP_SELECTION) {
-                                    value.coerceIn(currentSelection.startMs, currentSelection.endMs)
+                                    value.coerceIn(workingSelection.startMs, workingSelection.endMs)
                                 } else {
                                     value.coerceIn(0L, durationMs)
                                 }
@@ -183,7 +201,7 @@ fun ClipRangeControl(
                     }
 
                     var isPinching = false
-                    updateSingle(downX)
+                    updateSingle(downX - dragOffset)
                     down.consume()
 
                     while (true) {
@@ -202,9 +220,15 @@ fun ClipRangeControl(
                             pressedChanges.forEach { it.consume() }
                         } else if (!isPinching) {
                             val change = pressedChanges.firstOrNull { it.id == down.id } ?: pressedChanges.first()
-                            updateSingle(change.position.x)
+                            updateSingle(change.position.x - dragOffset)
                             change.consume()
                         }
+                    }
+
+                    if (target == 0 && workingSelection.startMs != initialSelection.startMs) {
+                        currentOnStartChange(workingSelection.startMs)
+                    } else if (target == 1 && workingSelection.endMs != initialSelection.endMs) {
+                        currentOnEndChange(workingSelection.endMs)
                     }
                 }
             }
@@ -225,10 +249,10 @@ fun ClipRangeControl(
         val cornerRadius = CornerRadius(10.dp.toPx())
         val trackPath = Path().apply { addRoundRect(RoundRect(trackRect, cornerRadius)) }
 
-        val startX = xAt(selection.startMs).coerceIn(trackRect.left, trackRect.right)
-        val endX = xAt(selection.endMs).coerceIn(trackRect.left, trackRect.right)
+        val startX = xAt(dragSelection.startMs).coerceIn(trackRect.left, trackRect.right)
+        val endX = xAt(dragSelection.endMs).coerceIn(trackRect.left, trackRect.right)
         val clampedPlayheadMs = if (trimMode == TrimMode.KEEP_SELECTION) {
-            playheadMs.coerceIn(selection.startMs, selection.endMs)
+            playheadMs.coerceIn(dragSelection.startMs, dragSelection.endMs)
         } else {
             playheadMs.coerceIn(0L, durationMs)
         }
@@ -313,7 +337,7 @@ fun ClipRangeControl(
                 drawRect(color = keepColor, topLeft = Offset(startX, trackRect.top), size = Size((endX - startX).coerceAtLeast(2f), railThickness))
                 drawRect(color = keepColor, topLeft = Offset(startX, trackRect.bottom - railThickness), size = Size((endX - startX).coerceAtLeast(2f), railThickness))
             } else {
-                val displayCuts = if (cuts.isNotEmpty()) cuts else listOf(selection)
+                val displayCuts = if (cuts.isNotEmpty()) cuts else listOf(dragSelection)
                 for (cut in displayCuts) {
                     val cStartX = xAt(cut.startMs).coerceIn(trackRect.left, trackRect.right)
                     val cEndX = xAt(cut.endMs).coerceIn(trackRect.left, trackRect.right)
@@ -351,7 +375,7 @@ fun ClipRangeControl(
 
         // 4. Prominent IN and OUT grab handles with center grip ticks.
         val handleColor = if (trimMode == TrimMode.KEEP_SELECTION) keepColor else removeColor
-        val handleWidth = 14.dp.toPx()
+        val handleWidth = 22.dp.toPx()
         val handleHeight = trackRect.height + 6.dp.toPx()
         val handleTop = trackRect.top - 3.dp.toPx()
         val handleCorner = CornerRadius(5.dp.toPx())

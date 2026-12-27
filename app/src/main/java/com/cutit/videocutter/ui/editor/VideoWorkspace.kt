@@ -11,6 +11,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,17 +19,21 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -39,8 +44,11 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -53,6 +61,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -77,7 +86,25 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.media3.common.C
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Crop
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Fullscreen
+import androidx.compose.material.icons.rounded.FullscreenExit
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -88,7 +115,6 @@ import com.cutit.videocutter.data.media.MediaStoreOutputHelper
 import com.cutit.videocutter.data.media.RingtoneHelper
 import com.cutit.videocutter.data.media.RingtoneTarget
 import com.cutit.videocutter.data.repository.VideoMetadataRepository
-import com.cutit.videocutter.data.repository.ExportHistoryItem
 import com.cutit.videocutter.domain.model.OutputContainer
 import com.cutit.videocutter.domain.model.CropRect
 import com.cutit.videocutter.domain.model.ExternalAudioTrack
@@ -120,6 +146,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToLong
 import kotlinx.coroutines.flow.StateFlow
@@ -129,6 +156,7 @@ import com.cutit.videocutter.ui.home.*
 
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 fun VideoWorkspace(
     videoUri: Uri,
@@ -140,8 +168,9 @@ fun VideoWorkspace(
     exportViewModel: ExportViewModel,
     onQuickExport: (OutputContainer) -> Unit,
     onChooseOutput: (OutputContainer) -> Unit,
-    onOpenExport: (ExportHistoryItem) -> Unit,
-    onShareExport: (ExportHistoryItem) -> Unit,
+    directSaveByDefault: Boolean = true,
+    onExitEditor: () -> Unit,
+    onReplaceVideo: () -> Unit,
     onRemovePrimaryClip: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -154,6 +183,11 @@ fun VideoWorkspace(
     var refreshPreviewAfterCrop by remember(videoUri) { mutableStateOf(false) }
     var resumePreviewAfterCrop by remember(videoUri) { mutableStateOf(false) }
     var showFineControls by rememberSaveable { mutableStateOf(false) }
+    var selectedToolTab by rememberSaveable { mutableIntStateOf(-1) }
+    var showExportSheet by rememberSaveable { mutableStateOf(false) }
+    val exportSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val exportSheetScrollState = rememberScrollState()
+    val exportSheetScope = androidx.compose.runtime.rememberCoroutineScope()
     val latestPrimaryDurationMs = rememberUpdatedState(metadataState.metadata?.durationMs ?: 0L)
     val latestExtraDurationMs = rememberUpdatedState(editorState.extraClips.sumOf { it.durationMs })
 
@@ -550,18 +584,6 @@ fun VideoWorkspace(
         }
     }
 
-    fun stepFrame(direction: Int) {
-        if (durationMs <= 0L) return
-        val frameRate = player.currentTracks.groups.firstNotNullOfOrNull { group ->
-            if (group.type == C.TRACK_TYPE_VIDEO && group.length > 0) {
-                group.getTrackFormat(0).frameRate.takeIf { it.isFinite() && it > 0f }
-            } else null
-        } ?: 30f
-        val frameDurationMs = (1_000f / frameRate).roundToLong().coerceAtLeast(1L)
-        val target = clampPlayheadForMode(editorViewModel.playheadMs.value + direction * frameDurationMs)
-        seekToPosition(target, exact = true)
-    }
-
     fun adjustStartBoundary(deltaMs: Long) {
         val range = selection ?: return
         val newStart = (range.startMs + deltaMs).coerceIn(0L, (range.endMs - 1L).coerceAtLeast(0L))
@@ -586,38 +608,6 @@ fun VideoWorkspace(
         }
     }
 
-    fun setInToPreviewPosition() {
-        val range = selection ?: return
-        val pos = editorViewModel.playheadMs.value.coerceIn(0L, (durationMs - 1L).coerceAtLeast(0L))
-        if (pos < range.endMs) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            editorViewModel.setStart(pos, recordUndo = true)
-            player.pause()
-        }
-    }
-
-    fun setEndToPreviewPosition() {
-        val range = selection ?: return
-        val pos = editorViewModel.playheadMs.value.coerceIn(0L, durationMs)
-        if (pos > range.startMs) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            editorViewModel.setEnd(pos, recordUndo = true)
-            player.pause()
-        }
-    }
-
-    fun previewEndingOrSplice() {
-        val range = selection ?: return
-        if (durationMs <= 0L) return
-        val target = if (editorState.trimMode == TrimMode.KEEP_SELECTION) {
-            (range.endMs - 2_000L).coerceAtLeast(range.startMs)
-        } else {
-            (range.startMs - 2_000L).coerceAtLeast(0L)
-        }
-        seekTimelineTo(target, exact = true)
-        player.play()
-    }
-
     val meta = metadataState.metadata
     val userRotation = exportState.rotationDegrees.mod(360)
     val videoAspect = remember(meta?.displayWidth, meta?.displayHeight) {
@@ -632,14 +622,43 @@ fun VideoWorkspace(
     } else {
         previewCropAspect
     }
-    val maxPreviewHeight = if (isExpandedPreview) 390.dp else 224.dp
+    val maxPreviewHeight = if (isExpandedPreview) 390.dp else 184.dp
 
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(
+        modifier = modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            IconButton(onClick = onExitEditor) {
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+            }
+            Spacer(Modifier.weight(1f))
+            OutlinedButton(
+                onClick = onReplaceVideo,
+                enabled = !exportState.isExporting,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text("Replace", Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelMedium)
+            }
+            Button(
+                onClick = { showExportSheet = true },
+                enabled = !exportState.isExporting && keptSegments.isNotEmpty(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 7.dp),
+                shape = RoundedCornerShape(20.dp)
+            ) { Text("Export", style = MaterialTheme.typography.labelLarge) }
+        }
+
         // 1. PINNED VIDEO PREVIEW with live TextureView rotation support
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 156.dp, max = maxPreviewHeight)
+                .heightIn(min = 140.dp, max = maxPreviewHeight)
                 .clip(RoundedCornerShape(20.dp))
                 .background(Color.Black),
             contentAlignment = Alignment.Center
@@ -668,7 +687,7 @@ fun VideoWorkspace(
                                 border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
-                                    Text("🎵", style = MaterialTheme.typography.headlineLarge)
+                                    Icon(Icons.Rounded.MusicNote, contentDescription = "Audio preview", tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(40.dp))
                                 }
                             }
                         }
@@ -723,47 +742,47 @@ fun VideoWorkspace(
                     }
                 }
             }
-            // Playhead timecode pill (whole seconds only, no milliseconds)
-            Surface(
-                Modifier.align(Alignment.TopStart).padding(10.dp),
-                shape = CircleShape,
-                color = Color.Black.copy(alpha = 0.68f),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
-            ) {
-                PlayheadTimecode(
-                    playhead = editorViewModel.playheadMs,
-                    durationMs = durationMs,
-                    rotationDegrees = userRotation,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                )
-            }
             Surface(
                 Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(10.dp)
+                    .align(Alignment.BottomEnd)
+                    .padding(8.dp)
                     .clip(CircleShape)
-                    .clickable { isExpandedPreview = !isExpandedPreview },
+                    .clickable { isExpandedPreview = !isExpandedPreview }
+                    .size(38.dp),
                 shape = CircleShape,
                 color = Color.Black.copy(alpha = 0.68f),
                 border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
             ) {
-                Text(
-                    if (isExpandedPreview) "Compact" else "Expand",
-                    Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        if (isExpandedPreview) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
+                        contentDescription = if (isExpandedPreview) "Compact preview" else "Expand preview",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
 
-        // 2. COMPACT TRANSPORT BAR
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            FilledTonalButton(
-                onClick = {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            PlayheadTimecode(
+                playhead = editorViewModel.playheadMs,
+                durationMs = durationMs,
+                rotationDegrees = userRotation,
+                modifier = Modifier.padding(vertical = 2.dp)
+            )
+        }
+
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = editorViewModel::toggleMutePreview, modifier = Modifier.size(44.dp)) {
+                Icon(if (editorState.isMutedPreview) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = if (editorState.isMutedPreview) "Unmute preview" else "Mute preview",
+                    tint = if (editorState.isMutedPreview) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+            }
+            CompactSeekButton("−1s", "Back one second") { seekToPosition(editorViewModel.playheadMs.value - 1_000) }
+            CompactSeekButton("−5s", "Back five seconds") { seekToPosition(editorViewModel.playheadMs.value - 5000) }
+            Surface(
+                modifier = Modifier.size(48.dp).clip(CircleShape).clickable(enabled = keptSegments.isNotEmpty()) {
                     if (player.isPlaying) {
                         player.pause()
                     } else if (keptSegments.isNotEmpty()) {
@@ -775,59 +794,18 @@ fun VideoWorkspace(
                         player.play()
                     }
                 },
-                enabled = keptSegments.isNotEmpty(),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary
             ) {
-                Text(if (isPlaying) "Ⅱ Pause" else "▶ Play", style = MaterialTheme.typography.labelLarge, maxLines = 1, softWrap = false)
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = if (isPlaying) "Pause" else "Play", tint = MaterialTheme.colorScheme.onPrimary)
+                }
             }
-            OutlinedButton(
-                onClick = editorViewModel::toggleLooping,
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                border = BorderStroke(1.dp, if (editorState.isLooping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
-            ) {
-                Text(
-                    if (editorState.isLooping) "Loop" else "Once",
-                    color = if (editorState.isLooping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1
-                )
-            }
-            OutlinedButton(
-                onClick = editorViewModel::cyclePlaybackSpeed,
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
-            ) {
-                val speedLabel = if (editorState.playbackSpeed == 1f) "1x" else "${editorState.playbackSpeed}x"
-                Text(speedLabel, style = MaterialTheme.typography.labelMedium, maxLines = 1)
-            }
-            OutlinedButton(
-                onClick = editorViewModel::toggleMutePreview,
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                border = BorderStroke(1.dp, if (editorState.isMutedPreview) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.surfaceVariant)
-            ) {
-                Text(
-                    if (editorState.isMutedPreview) "Muted" else "Sound",
-                    color = if (editorState.isMutedPreview) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1
-                )
-            }
-            OutlinedButton(
-                onClick = { previewEndingOrSplice() },
-                enabled = selection != null,
-                shape = RoundedCornerShape(12.dp),
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    if (editorState.trimMode == TrimMode.KEEP_SELECTION) "End 2s" else "Splice",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                    maxLines = 1,
-                    softWrap = false
-                )
+            CompactSeekButton("+5s", "Forward five seconds") { seekToPosition(editorViewModel.playheadMs.value + 5000) }
+            CompactSeekButton("+1s", "Forward one second") { seekToPosition(editorViewModel.playheadMs.value + 1_000) }
+            IconButton(onClick = editorViewModel::toggleLooping, modifier = Modifier.size(44.dp)) {
+                Icon(Icons.Rounded.Repeat, contentDescription = if (editorState.isLooping) "Loop enabled" else "Enable loop",
+                    tint = if (editorState.isLooping) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
@@ -836,7 +814,7 @@ fun VideoWorkspace(
             modifier = Modifier
                 .weight(1f)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             VideoEditingTools(
                 editorState = editorState,
@@ -845,28 +823,38 @@ fun VideoWorkspace(
                     ?: "Video",
                 viewModel = editorViewModel,
                 onRemovePrimaryClip = onRemovePrimaryClip,
+                selectedToolTab = selectedToolTab,
                 isCroppingVisually = isCroppingVisually,
                 onToggleVisualCrop = { isCroppingVisually = true }
             )
 
             if (selection != null && durationMs > 0L) {
-                // Mode toggle + Undo + Reset
+                // Trim Range: Mode toggle + Undo + Reset
                 Row(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(
-                            selected = editorState.trimMode == TrimMode.KEEP_SELECTION,
-                            onClick = { editorViewModel.setTrimMode(TrimMode.KEEP_SELECTION) },
-                            label = { Text("Keep range") }
-                        )
-                        FilterChip(
-                            selected = editorState.trimMode == TrimMode.REMOVE_SELECTION,
-                            onClick = { editorViewModel.setTrimMode(TrimMode.REMOVE_SELECTION) },
-                            label = { Text("Cut out") }
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Row(modifier = Modifier.padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            CompactTrimModeButton(
+                                label = "Keep range",
+                                selected = editorState.trimMode == TrimMode.KEEP_SELECTION,
+                                selectedColor = MaterialTheme.colorScheme.primaryContainer,
+                                selectedTextColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                onClick = { editorViewModel.setTrimMode(TrimMode.KEEP_SELECTION) }
+                            )
+                            CompactTrimModeButton(
+                                label = "Cut out",
+                                selected = editorState.trimMode == TrimMode.REMOVE_SELECTION,
+                                selectedColor = MaterialTheme.colorScheme.errorContainer,
+                                selectedTextColor = MaterialTheme.colorScheme.onErrorContainer,
+                                onClick = { editorViewModel.setTrimMode(TrimMode.REMOVE_SELECTION) }
+                            )
+                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (editorState.canUndo) {
@@ -906,39 +894,29 @@ fun VideoWorkspace(
                     onZoomChange = editorViewModel::setZoomWindow
                 )
 
-                // Primary Cut Actions: Set IN / Set OUT + Frame Step
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { setInToPreviewPosition() },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) { Text(if (editorState.trimMode == TrimMode.KEEP_SELECTION) "Set IN here" else "Set cut start") }
-                    OutlinedButton(
-                        onClick = { setEndToPreviewPosition() },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) { Text(if (editorState.trimMode == TrimMode.KEEP_SELECTION) "Set OUT here" else "Set cut end") }
+                    BoundaryStepper(
+                        modifier = Modifier.weight(1f),
+                        label = if (editorState.trimMode == TrimMode.KEEP_SELECTION) "IN" else "Cut in",
+                        time = Timecode.format(selection.startMs),
+                        onMinus = { adjustStartBoundary(-editorState.nudgeStepMs) },
+                        onPlus = { adjustStartBoundary(editorState.nudgeStepMs) }
+                    )
+                    BoundaryStepper(
+                        modifier = Modifier.weight(1f),
+                        label = if (editorState.trimMode == TrimMode.KEEP_SELECTION) "OUT" else "Cut out",
+                        time = Timecode.format(selection.endMs),
+                        onMinus = { adjustEndBoundary(-editorState.nudgeStepMs) },
+                        onPlus = { adjustEndBoundary(editorState.nudgeStepMs) }
+                    )
                 }
 
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = { stepFrame(-1) },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) { Text("‹ Prev frame", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
-                    OutlinedButton(
-                        onClick = { stepFrame(1) },
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Next frame ›", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
-                }
-
-                // Parts to Remove Card (displayed above Fine controls)
+                // Sequence Summary Card
                 AnimatedVisibility(visible = editorState.trimMode == TrimMode.REMOVE_SELECTION) {
-                    PartsToRemoveCard(
+                    SequenceSummaryCard(
+                        durationMs = durationMs,
                         cuts = editorState.cuts,
+                        keptSegments = keptSegments,
                         selection = selection,
                         activeCutIndex = editorState.activeCutIndex,
                         onAddCut = editorViewModel::addCut,
@@ -954,35 +932,26 @@ fun VideoWorkspace(
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
                 ) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .clickable { showFineControls = !showFineControls }
-                                .padding(vertical = 2.dp),
+                                .padding(vertical = 2.dp)
+                                .heightIn(min = 34.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f).padding(end = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(1.dp)
-                            ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                 Text(
-                                    "Fine controls & timestamps",
+                                    "Precision",
                                     style = MaterialTheme.typography.titleSmall,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    "${Timecode.formatCompact(selection.startMs)} → ${Timecode.formatCompact(selection.endMs)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Text(
-                                if (showFineControls) "Hide ▲" else "Show ▼",
+                                if (showFineControls) "▲" else "▼",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                                 maxLines = 1,
@@ -993,6 +962,16 @@ fun VideoWorkspace(
                         AnimatedVisibility(visible = showFineControls) {
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                TrimEditor(
+                                    selection = selection,
+                                    trimMode = editorState.trimMode,
+                                    exportedDurationMs = editorState.exportedDurationMs,
+                                    startError = editorState.startError,
+                                    endError = editorState.endError,
+                                    cuts = editorState.cuts,
+                                    onCommitStart = editorViewModel::commitStartTimecode,
+                                    onCommitEnd = editorViewModel::commitEndTimecode
+                                )
                                 Row(
                                     Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1018,80 +997,70 @@ fun VideoWorkspace(
                                         }
                                     }
                                 }
-                                val stepLabel = formatStepLabel(editorState.nudgeStepMs)
-                                BoundaryNudgeRow(
-                                    label = if (editorState.trimMode == TrimMode.KEEP_SELECTION) "IN" else "Cut start",
-                                    stepLabel = stepLabel,
-                                    minusEnabled = selection.startMs > 0L,
-                                    plusEnabled = selection.startMs < selection.endMs - 1L,
-                                    onMinus = { adjustStartBoundary(-editorState.nudgeStepMs) },
-                                    onPlus = { adjustStartBoundary(editorState.nudgeStepMs) }
-                                )
-                                BoundaryNudgeRow(
-                                    label = if (editorState.trimMode == TrimMode.KEEP_SELECTION) "OUT" else "Cut end",
-                                    stepLabel = stepLabel,
-                                    minusEnabled = selection.endMs > selection.startMs + 1L,
-                                    plusEnabled = selection.endMs < durationMs,
-                                    onMinus = { adjustEndBoundary(-editorState.nudgeStepMs) },
-                                    onPlus = { adjustEndBoundary(editorState.nudgeStepMs) }
-                                )
-                                BoundaryNudgeRow(
-                                    label = "Preview",
-                                    stepLabel = stepLabel,
-                                    minusEnabled = true,
-                                    plusEnabled = true,
-                                    onMinus = { seekToPosition(editorViewModel.playheadMs.value - editorState.nudgeStepMs) },
-                                    onPlus = { seekToPosition(editorViewModel.playheadMs.value + editorState.nudgeStepMs) }
-                                )
-
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                TrimEditor(
-                                    selection = selection,
-                                    trimMode = editorState.trimMode,
-                                    exportedDurationMs = editorState.exportedDurationMs,
-                                    startError = editorState.startError,
-                                    endError = editorState.endError,
-                                    cuts = editorState.cuts,
-                                    onCommitStart = editorViewModel::commitStartTimecode,
-                                    onCommitEnd = editorViewModel::commitEndTimecode
-                                )
-
-                                if (timelineThumbnails.isNotEmpty()) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                                    ThumbnailStrip(
-                                        state = metadataState,
-                                        thumbnails = timelineThumbnails,
-                                        onThumbnailTap = { timestampMs -> seekToPosition(timestampMs, exact = false) }
-                                    )
-                                }
                             }
                         }
                     }
                 }
+            }
+        }
+        EditorToolDock(selectedToolTab = selectedToolTab, onSelect = { selectedToolTab = if (selectedToolTab == it) -1 else it })
+    }
 
-                // Clean Export Panel (Fast Copy default + one-tap save to Videos/Music + collapsible More options)
+    if (showExportSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showExportSheet = false },
+            sheetState = exportSheetState,
+            sheetGesturesEnabled = false,
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .pointerInput(exportSheetState) {
+                            var dragDistancePx = 0f
+                            val dismissThresholdPx = 64.dp.toPx()
+                            detectVerticalDragGestures(
+                                onVerticalDrag = { change, dragAmount ->
+                                    dragDistancePx += dragAmount
+                                    change.consume()
+                                },
+                                onDragEnd = {
+                                    if (dragDistancePx > dismissThresholdPx) {
+                                        exportSheetScope.launch {
+                                            exportSheetState.hide()
+                                            showExportSheet = false
+                                        }
+                                    }
+                                    dragDistancePx = 0f
+                                },
+                                onDragCancel = { dragDistancePx = 0f }
+                            )
+                        }
+                        .padding(vertical = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Surface(
+                        modifier = Modifier.size(width = 34.dp, height = 4.dp),
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                    ) {}
+                }
+            },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer
+        ) {
+            Column(
+                Modifier.fillMaxWidth().heightIn(max = 720.dp).verticalScroll(exportSheetScrollState).navigationBarsPadding()
+            ) {
                 if (keptSegments.isNotEmpty()) ExportPanel(
                     state = exportState,
-                    selection = editorState.effectiveKeepRange ?: selection,
-                    trimMode = if (editorState.cuts.isEmpty()) TrimMode.KEEP_SELECTION else TrimMode.REMOVE_SELECTION,
                     exportedDurationMs = editorState.exportedDurationMs,
-                    metadata = metadataState.metadata,
                     viewModel = exportViewModel,
                     onQuickExport = onQuickExport,
-                    onChooseOutput = onChooseOutput
+                    onChooseOutput = onChooseOutput,
+                    onDismiss = { showExportSheet = false },
+                    directSaveByDefault = directSaveByDefault,
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
-
-            RecentExports(
-                items = exportState.history,
-                onOpen = onOpenExport,
-                onShare = onShareExport,
-                onCancel = exportViewModel::cancelHistoryExport,
-                onRemove = exportViewModel::removeHistoryItem,
-                onClearFinished = exportViewModel::clearFinishedHistory
-            )
-
-            PrivacyFooter()
         }
     }
 
@@ -1119,6 +1088,30 @@ fun VideoWorkspace(
 }
 
 @Composable
+private fun CompactTrimModeButton(
+    label: String,
+    selected: Boolean,
+    selectedColor: Color,
+    selectedTextColor: Color,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.height(32.dp).clip(RoundedCornerShape(11.dp)).clickable(onClick = onClick),
+        shape = RoundedCornerShape(11.dp),
+        color = if (selected) selectedColor else Color.Transparent
+    ) {
+        Box(Modifier.padding(horizontal = 9.dp), contentAlignment = Alignment.Center) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) selectedTextColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@Composable
 private fun PlayheadTimecode(
     playhead: StateFlow<Long>,
     durationMs: Long,
@@ -1133,4 +1126,71 @@ private fun PlayheadTimecode(
         style = MaterialTheme.typography.labelMedium,
         color = MaterialTheme.colorScheme.primary
     )
+}
+
+@Composable
+private fun CompactSeekButton(label: String, description: String, onClick: () -> Unit) {
+    Box(
+        Modifier.size(width = 40.dp, height = 44.dp).clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = description, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+    }
+}
+
+@Composable
+private fun BoundaryStepper(
+    modifier: Modifier,
+    label: String,
+    time: String,
+    onMinus: () -> Unit,
+    onPlus: () -> Unit
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 5.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                IconButton(onClick = onMinus, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Remove, contentDescription = "Decrease $label")
+                }
+                Text(time, style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
+                IconButton(onClick = onPlus, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Rounded.Add, contentDescription = "Increase $label")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditorToolDock(selectedToolTab: Int, onSelect: (Int) -> Unit) {
+    val items = listOf(
+        Icons.Rounded.Crop to "Crop",
+        Icons.Rounded.Speed to "Speed",
+        Icons.Rounded.GraphicEq to "Audio",
+        Icons.Rounded.Layers to "Merge"
+    )
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+    ) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            items.forEachIndexed { index, (icon, label) ->
+                val selected = selectedToolTab == index
+                Column(
+                    Modifier.weight(1f).clickable { onSelect(index) }.padding(vertical = 5.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    Icon(icon, contentDescription = null, tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(22.dp))
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
 }

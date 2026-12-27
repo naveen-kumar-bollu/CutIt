@@ -217,6 +217,10 @@ class EditorViewModel : ViewModel() {
         _uiState.update { it.copy(isLooping = !it.isLooping) }
     }
 
+    fun setLooping(isLooping: Boolean) {
+        _uiState.update { it.copy(isLooping = isLooping) }
+    }
+
     fun cyclePlaybackSpeed() {
         val speeds = listOf(0.5f, 1f, 1.5f, 2f)
         _uiState.update { current ->

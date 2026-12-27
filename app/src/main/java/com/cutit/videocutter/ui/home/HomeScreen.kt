@@ -20,12 +20,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -41,7 +43,12 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalDrawerSheet
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -56,6 +63,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -73,6 +81,18 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -103,23 +123,30 @@ import com.cutit.videocutter.ui.editor.VideoMetadataUiState
 import com.cutit.videocutter.ui.editor.VideoMetadataViewModel
 import com.cutit.videocutter.ui.editor.VideoMetadataViewModelFactory
 import com.cutit.videocutter.ui.editor.VideoWorkspace
+import com.cutit.videocutter.ui.export.RecentExports
 import com.cutit.videocutter.ui.export.ExportPanel
 import com.cutit.videocutter.ui.export.ExportUiState
 import com.cutit.videocutter.ui.export.ExportViewModel
 import com.cutit.videocutter.ui.export.ExportViewModelFactory
-import com.cutit.videocutter.ui.export.HistoryDialog
 import com.cutit.videocutter.ui.export.formatFileSize
+import com.cutit.videocutter.ui.settings.AppSettings
+import com.cutit.videocutter.domain.model.ExportMode
 import com.cutit.videocutter.ui.export.openExportedMedia
 import com.cutit.videocutter.ui.export.shareExportedMedia
 
 import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.roundToLong
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
     incomingVideoUri: Uri? = null,
-    onIncomingVideoConsumed: () -> Unit = {}
+    onIncomingVideoConsumed: () -> Unit = {},
+    onNavigateToHistory: () -> Unit = {},
+    onNavigateToSettings: () -> Unit = {},
+    autoOpenVideoPicker: Boolean = false,
+    onAutoOpenVideoPickerConsumed: () -> Unit = {}
 ) {
     val context = LocalContext.current
     var videoUri by rememberSaveable { mutableStateOf<Uri?>(null) }
@@ -128,7 +155,10 @@ fun HomeScreen(
     var pendingUseDirectSave by remember { mutableStateOf(false) }
     var pendingOutputName by remember { mutableStateOf<String?>(null) }
     var hasAskedNotificationPermission by rememberSaveable { mutableStateOf(false) }
-    var showHistoryDialog by rememberSaveable { mutableStateOf(false) }
+    var showLicensesDialog by rememberSaveable { mutableStateOf(false) }
+    var initializedVideoUri by rememberSaveable { mutableStateOf<String?>(null) }
+    val drawerState = androidx.compose.material3.rememberDrawerState(DrawerValue.Closed)
+    val drawerScope = rememberCoroutineScope()
 
     val editorViewModel: EditorViewModel = viewModel()
     val editorState by editorViewModel.uiState.collectAsStateWithLifecycle()
@@ -147,6 +177,7 @@ fun HomeScreen(
     }
     val exportViewModel: ExportViewModel = viewModel(factory = exportFactory)
     val exportState by exportViewModel.uiState.collectAsStateWithLifecycle()
+    val appSettings = remember(context) { AppSettings(context) }
 
     LaunchedEffect(incomingVideoUri) {
         if (incomingVideoUri != null) {
@@ -156,14 +187,27 @@ fun HomeScreen(
     }
 
     LaunchedEffect(videoUri) {
-        if (videoUri != null) {
+        val selectedUri = videoUri
+        if (selectedUri == null) {
+            initializedVideoUri = null
+        } else if (
+            initializedVideoUri != selectedUri.toString() ||
+            editorState.durationMs <= 0L ||
+            exportState.analysis == null
+        ) {
+            initializedVideoUri = selectedUri.toString()
             editorViewModel.resetForMedia()
+            // Apply initial settings for editing
+            editorViewModel.setLooping(appSettings.previewLooping)
+            editorViewModel.setNudgeStep(appSettings.seekStep * 1000L)
+
             promotedMergeTail?.let { remainingClips ->
                 editorViewModel.setExtraClipsAfterPrimaryPromotion(remainingClips)
                 promotedMergeTail = null
             }
-            metadataViewModel.load(videoUri!!)
-            exportViewModel.load(videoUri!!)
+            metadataViewModel.load(selectedUri)
+            val mode = if (appSettings.processingMode == "precision") ExportMode.PRECISION else ExportMode.FAST_STREAM_COPY
+            exportViewModel.load(selectedUri, defaultMode = mode)
         }
     }
 
@@ -200,6 +244,17 @@ fun HomeScreen(
             context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         videoUri = uri
+    }
+
+    LaunchedEffect(autoOpenVideoPicker) {
+        if (autoOpenVideoPicker) {
+            runCatching {
+                videoPicker.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+            }.onFailure {
+                fallbackVideoPicker.launch(MediaPickerIntents.video())
+            }
+            onAutoOpenVideoPickerConsumed()
+        }
     }
 
     val onOutputPicked: (Uri?) -> Unit = { uri ->
@@ -319,6 +374,62 @@ fun HomeScreen(
         }
     }
 
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        drawerContent = {
+            ModalDrawerSheet {
+                Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("CutIt", style = MaterialTheme.typography.headlineSmall)
+                    Text("Video & Audio Cutter", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    HorizontalDivider()
+                    NavigationDrawerItem(
+                        label = { Text("Home") },
+                        icon = { Icon(Icons.Rounded.Home, contentDescription = null) },
+                        selected = true,
+                        onClick = { drawerScope.launch { drawerState.close() } }
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("Export History") },
+                        icon = { Icon(Icons.Rounded.History, contentDescription = null) },
+                        selected = false,
+                        onClick = { drawerScope.launch { drawerState.close(); onNavigateToHistory() } }
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("Settings") },
+                        icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
+                        selected = false,
+                        onClick = { drawerScope.launch { drawerState.close(); onNavigateToSettings() } }
+                    )
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                    NavigationDrawerItem(
+                        label = { Text("Privacy Policy") },
+                        icon = { Icon(Icons.Rounded.PrivacyTip, contentDescription = null) },
+                        selected = false,
+                        onClick = {
+                            drawerScope.launch { drawerState.close() }
+                            runCatching {
+                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(context.getString(R.string.privacy_policy_url))))
+                            }.onFailure {
+                                Toast.makeText(context, "No browser available to open the Privacy Policy", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    )
+                    NavigationDrawerItem(
+                        label = { Text("Open Source Licenses") },
+                        icon = { Icon(Icons.Rounded.Code, contentDescription = null) },
+                        selected = false,
+                        onClick = { drawerScope.launch { drawerState.close(); showLicensesDialog = true } }
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        "v${com.cutit.videocutter.BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    ) {
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         Column(
             modifier = Modifier
@@ -328,59 +439,28 @@ fun HomeScreen(
                 .padding(horizontal = 18.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (videoUri == null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { drawerScope.launch { drawerState.open() } }) {
+                        Icon(Icons.Rounded.Menu, contentDescription = "Open menu", tint = MaterialTheme.colorScheme.onSurface)
+                    }
+                    Spacer(Modifier.weight(1f))
                     Image(
                         painter = painterResource(R.drawable.cutit_mascot),
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(42.dp).clip(RoundedCornerShape(12.dp))
+                        modifier = Modifier.size(30.dp).clip(RoundedCornerShape(9.dp))
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        Text("CutIt", style = MaterialTheme.typography.titleLarge, letterSpacing = 0.2.sp)
-                        Text(
-                            "VIDEO CUTTER",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            letterSpacing = 1.4.sp
-                        )
-                    }
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (videoUri == null) {
-                        IconButton(onClick = { showHistoryDialog = true }) {
-                            androidx.compose.material3.Icon(
-                                painter = painterResource(R.drawable.ic_history),
-                                contentDescription = "History",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    } else {
-                        OutlinedButton(
-                            onClick = { fallbackVideoPicker.launch(MediaPickerIntents.media()) },
-                            enabled = !exportState.isExporting,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.surfaceVariant),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) { Text("Change media", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge) }
+                    Text("CutIt", Modifier.padding(start = 8.dp), style = MaterialTheme.typography.titleLarge, maxLines = 1)
+                    Spacer(Modifier.weight(1f))
+                    IconButton(onClick = onNavigateToHistory) {
+                        Icon(Icons.Rounded.History, contentDescription = "Export history", tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
 
-            AnimatedVisibility(visible = showHistoryDialog) {
-                HistoryDialog(
-                    items = exportState.history,
-                    onDismiss = { showHistoryDialog = false },
-                    onOpen = { item -> openExportedMedia(context, item) },
-                    onShare = { item -> shareExportedMedia(context, item) },
-                    onCancel = exportViewModel::cancelHistoryExport,
-                    onRemove = exportViewModel::removeHistoryItem,
-                    onClearFinished = exportViewModel::clearFinishedHistory
-                )
+            if (showLicensesDialog) {
+                OpenSourceLicensesDialog(onDismiss = { showLicensesDialog = false })
             }
 
             Crossfade(
@@ -397,16 +477,23 @@ fun HomeScreen(
                         editorViewModel = editorViewModel,
                         exportState = exportState,
                         exportViewModel = exportViewModel,
-                        onQuickExport = { container -> requestExport(container, directSave = true) },
+                        onQuickExport = { container -> requestExport(container, directSave = appSettings.saveDirectly) },
                         onChooseOutput = { container -> requestExport(container, directSave = false) },
-                        onOpenExport = { item -> openExportedMedia(context, item) },
-                        onShareExport = { item -> shareExportedMedia(context, item) },
+                        directSaveByDefault = appSettings.saveDirectly,
                         onRemovePrimaryClip = {
                             val clips = editorState.extraClips
                             val nextPrimary = clips.firstOrNull()
                             if (nextPrimary != null) {
                                 promotedMergeTail = clips.drop(1)
                                 videoUri = Uri.parse(nextPrimary.uri)
+                            }
+                        },
+                        onExitEditor = { videoUri = null },
+                        onReplaceVideo = {
+                            if (metadataState.metadata?.isAudioOnly == true) {
+                                audioPicker.launch(MediaPickerIntents.audio())
+                            } else {
+                                fallbackVideoPicker.launch(MediaPickerIntents.video())
                             }
                         },
                         modifier = Modifier.fillMaxSize()
@@ -433,64 +520,24 @@ fun HomeScreen(
                                 },
                                 onSelectAudio = { audioPicker.launch(MediaPickerIntents.audio()) }
                             )
-                            FeatureHighlights()
-                            PrivacyFooter()
+                            if (exportState.history.isEmpty()) {
+                                FeatureHighlights()
+                            } else {
+                                RecentExports(
+                                    items = exportState.history.take(3),
+                                    onOpen = { openExportedMedia(context, it) },
+                                    onShare = { shareExportedMedia(context, it) },
+                                    onCancel = exportViewModel::cancelHistoryExport,
+                                    onRemove = exportViewModel::removeHistoryItem,
+                                    onClearFinished = exportViewModel::clearFinishedHistory
+                                )
+                            }
                         }
                     }
                 }
             }
         }
     }
-}
-
-@Composable
-fun PrivacyFooter() {
-    val context = LocalContext.current
-    var showLicenses by rememberSaveable { mutableStateOf(false) }
-    if (showLicenses) {
-        OpenSourceLicensesDialog(onDismiss = { showLicenses = false })
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        Text(
-            "PRIVATE BY DESIGN",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            letterSpacing = 1.3.sp,
-            textAlign = TextAlign.Center
-        )
-        Text(
-            "ALL PROCESSING STAYS ON DEVICE",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            letterSpacing = 1.0.sp,
-            textAlign = TextAlign.Center
-        )
-        androidx.compose.material3.TextButton(onClick = {
-            runCatching {
-                context.startActivity(
-                    Intent(Intent.ACTION_VIEW, Uri.parse(context.getString(R.string.privacy_policy_url)))
-                )
-            }.onFailure {
-                Toast.makeText(context, "No browser available to open the Privacy Policy", Toast.LENGTH_SHORT).show()
-            }
-        }) {
-            Text("Privacy Policy", style = MaterialTheme.typography.labelMedium)
-        }
-        androidx.compose.material3.TextButton(onClick = { showLicenses = true }) {
-            Text("Open Source Licenses", style = MaterialTheme.typography.labelMedium)
-        }
-        Text(
-            "v${com.cutit.videocutter.BuildConfig.VERSION_NAME} (${com.cutit.videocutter.BuildConfig.VERSION_CODE})",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-            textAlign = TextAlign.Center
-        )
     }
 }
 
@@ -499,148 +546,57 @@ private fun EmptyPreview(
     onSelectVideo: () -> Unit,
     onSelectAudio: () -> Unit
 ) {
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp)),
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Surface(
-                modifier = Modifier.size(72.dp),
-                shape = CircleShape,
-                color = MaterialTheme.colorScheme.primaryContainer,
-                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f))
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text("🎬", style = MaterialTheme.typography.headlineMedium)
-                }
-            }
-            Text(
-                "Select Media to Cut",
-                style = MaterialTheme.typography.headlineSmall,
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurface
-            )
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Button(
-                    onClick = onSelectVideo,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("🎬", style = MaterialTheme.typography.titleMedium)
-                        Text("Select Video File", style = MaterialTheme.typography.titleMedium)
-                    }
-                }
-                FilledTonalButton(
-                    onClick = onSelectAudio,
-                    shape = RoundedCornerShape(16.dp),
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("🎵", style = MaterialTheme.typography.titleMedium)
-                        Text("Select Audio File", style = MaterialTheme.typography.titleMedium)
-                    }
-                }
-            }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(20.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Select Media to Cut", style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center)
+            Text("Choose a video or audio file", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            SelectMediaCard(Modifier.weight(1f), "Video File", "Trim & cut video", Icons.Rounded.Movie, true, onSelectVideo)
+            SelectMediaCard(Modifier.weight(1f), "Audio File", "Trim & cut audio", Icons.Rounded.AudioFile, false, onSelectAudio)
         }
     }
 }
 
 @Composable
 private fun FeatureHighlights() {
-    Column(
-        modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        Text(
-            "KEY FEATURES",
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            letterSpacing = 1.2.sp,
-            modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
-        )
-        FeatureCard(
-            icon = "⚡",
-            title = "Lossless Speed",
-            desc = "Instant trim without re-encoding quality loss"
-        )
-        FeatureCard(
-            icon = "🔒",
-            title = "100% Private",
-            desc = "Zero cloud upload, runs fully on device"
-        )
-        FeatureCard(
-            icon = "🎞️",
-            title = "Multi-Format",
-            desc = "MP4, MKV, MOV, WEBM & M4A exports"
-        )
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FeatureBadge(Modifier.weight(1f), Icons.Rounded.Speed, "Fast, lossless cuts")
+        FeatureBadge(Modifier.weight(1f), Icons.Rounded.Lock, "On-device processing")
     }
 }
 
 @Composable
-private fun FeatureCard(
-    icon: String,
+private fun SelectMediaCard(
+    modifier: Modifier,
     title: String,
-    desc: String,
-    modifier: Modifier = Modifier
+    subtitle: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    selected: Boolean,
+    onClick: () -> Unit
 ) {
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        modifier = modifier.heightIn(min = 150.dp).clickable(onClick = onClick),
+        shape = RoundedCornerShape(22.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            Surface(
-                modifier = Modifier.size(42.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Text(icon, style = MaterialTheme.typography.titleMedium)
-                }
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Text(
-                    desc,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+        Column(Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(38.dp))
+            Spacer(Modifier.height(10.dp))
+            Text(title, style = MaterialTheme.typography.titleSmall, maxLines = 1)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, maxLines = 1,
+                color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun FeatureBadge(modifier: Modifier, icon: androidx.compose.ui.graphics.vector.ImageVector, label: String) {
+    Surface(modifier = modifier, shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
+        Row(Modifier.padding(horizontal = 8.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

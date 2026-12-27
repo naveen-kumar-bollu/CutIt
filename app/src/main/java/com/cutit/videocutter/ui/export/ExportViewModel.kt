@@ -115,6 +115,7 @@ class ExportViewModel(
     private val _uiState = MutableStateFlow(ExportUiState(history = historyRepository.items.value))
     val uiState: StateFlow<ExportUiState> = _uiState.asStateFlow()
     private var sourceUri: Uri? = null
+    private var requestedDefaultMode: ExportMode? = null
     private var inspectJob: Job? = null
     private var keyframeJob: Job? = null
     private val workObserverJobs = mutableMapOf<UUID, Job>()
@@ -129,8 +130,12 @@ class ExportViewModel(
         }
     }
 
-    fun load(uri: Uri) {
-        if (sourceUri == uri && _uiState.value.analysis != null) return
+    fun load(uri: Uri, defaultMode: ExportMode? = null) {
+        if (defaultMode != null) requestedDefaultMode = defaultMode
+        if (sourceUri == uri && _uiState.value.analysis != null) {
+            if (defaultMode != null) selectMode(defaultMode)
+            return
+        }
         sourceUri = uri
         inspectJob?.cancel()
         keyframeJob?.cancel()
@@ -141,7 +146,11 @@ class ExportViewModel(
                 val analysis = engine.inspect(uri)
                 val selected = analysis.streams.filter { it.type == MediaStreamType.VIDEO || it.type == MediaStreamType.AUDIO }
                     .mapTo(mutableSetOf()) { it.index }
-                val preliminary = ExportUiState(analysis = analysis, selectedStreamIndexes = selected)
+                val preliminary = ExportUiState(
+                    analysis = analysis,
+                    selectedStreamIndexes = selected,
+                    selectedMode = defaultMode ?: ExportMode.FAST_STREAM_COPY
+                )
                 val isSourceAudioOnly = analysis.streams.none { it.type == MediaStreamType.VIDEO }
                 val suggested = analysis.sourceContainer ?: suggestContainer(analysis.containerNames)
                 val containers = preliminary.compatibleContainers()
@@ -181,10 +190,25 @@ class ExportViewModel(
                 throw cancelled
             } catch (error: Exception) {
                 _uiState.value = ExportUiState(
-                    error = error.message ?: "Could not inspect export streams",
+                    error = inspectionErrorMessage(error),
                     history = historyRepository.items.value
                 )
             }
+        }
+    }
+
+    fun retryInspection() {
+        sourceUri?.let { load(it, requestedDefaultMode) }
+    }
+
+    private fun inspectionErrorMessage(error: Exception): String {
+        val details = error.message.orEmpty().lowercase()
+        return when {
+            "moov atom not found" in details || "invalid data found" in details ->
+                "This video may be incomplete or damaged. Try selecting another copy."
+            "permission" in details || "access denied" in details ->
+                "CutIt can’t access this video. Select it again."
+            else -> "Couldn’t read this video. Select it again or try another file."
         }
     }
 

@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -42,8 +43,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,6 +50,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -69,74 +69,29 @@ fun VideoEditingTools(
     primaryClipName: String,
     viewModel: EditorViewModel,
     onRemovePrimaryClip: () -> Unit,
+    selectedToolTab: Int,
     isCroppingVisually: Boolean = false,
     onToggleVisualCrop: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
-    var selectedToolTab by rememberSaveable { mutableIntStateOf(-1) }
-    val toolTabs = listOf("Crop", "Speed", "Audio", "Merge")
-
+    if (selectedToolTab !in 0..3) return
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                toolTabs.forEachIndexed { index, title ->
-                    FilterChip(
-                        selected = selectedToolTab == index,
-                        onClick = { selectedToolTab = index },
-                        modifier = Modifier.weight(1f),
-                        label = {
-                            Text(
-                                title,
-                                maxLines = 1,
-                                softWrap = false,
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-                    )
-                }
-            }
-
-            AnimatedVisibility(visible = selectedToolTab >= 0) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            toolTabs.getOrNull(selectedToolTab) ?: "Editing tool",
-                            modifier = Modifier.weight(1f),
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        TextButton(
-                            onClick = { selectedToolTab = -1 },
-                            contentPadding = PaddingValues(horizontal = 10.dp)
-                        ) {
-                            Text("Hide")
-                        }
-                    }
-                    when (selectedToolTab) {
-                        0 -> CropAndCanvasPanel(editorState, viewModel, isCroppingVisually, onToggleVisualCrop)
-                        1 -> SpeedAndReversePanel(editorState, viewModel)
-                        2 -> AudioAndBgmPanel(editorState, viewModel)
-                        3 -> MultiClipMergePanel(
-                            editorState = editorState,
-                            primaryClipName = primaryClipName,
-                            viewModel = viewModel,
-                            onRemovePrimaryClip = onRemovePrimaryClip
-                        )
-                    }
-                }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            when (selectedToolTab) {
+                0 -> CropAndCanvasPanel(editorState, viewModel, isCroppingVisually, onToggleVisualCrop)
+                1 -> SpeedAndReversePanel(editorState, viewModel)
+                2 -> AudioAndBgmPanel(editorState, viewModel)
+                3 -> MultiClipMergePanel(
+                    editorState = editorState,
+                    primaryClipName = primaryClipName,
+                    viewModel = viewModel,
+                    onRemovePrimaryClip = onRemovePrimaryClip
+                )
             }
         }
     }
@@ -337,7 +292,7 @@ private fun AudioAndBgmPanel(
                         ExternalAudioMode.entries.forEach { mode ->
                             val selected = ext.mode == mode
                             Surface(
-                                modifier = Modifier.weight(1f).clickable { viewModel.setExternalAudioMode(mode) },
+                                modifier = Modifier.weight(1f).clickable { viewModel.setExternalAudioMode(mode) }.heightIn(min = 48.dp),
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                                 border = BorderStroke(

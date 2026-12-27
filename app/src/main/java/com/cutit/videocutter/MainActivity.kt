@@ -10,7 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import com.cutit.videocutter.ui.home.HomeScreen
+import com.cutit.videocutter.ui.navigation.AppNavigation
 import com.cutit.videocutter.ui.theme.CutItTheme
 
 class MainActivity : ComponentActivity() {
@@ -22,7 +22,7 @@ class MainActivity : ComponentActivity() {
         incomingVideoUri = extractVideoUri(intent)
         setContent {
             CutItTheme {
-                HomeScreen(
+                AppNavigation(
                     incomingVideoUri = incomingVideoUri,
                     onIncomingVideoConsumed = { incomingVideoUri = null }
                 )

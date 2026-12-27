@@ -85,11 +85,6 @@ fun TrimEditor(
                 ) { Text("Apply") }
             }
         }
-        Text(
-            "Accepts mm:ss, seconds, or HH:mm:ss.SSS (e.g. 01:30 or 12.5).",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(
                 value = startText,
@@ -105,7 +100,7 @@ fun TrimEditor(
                         }
                     },
                 label = { Text(if (trimMode == TrimMode.KEEP_SELECTION) "IN · start" else "Cut start") },
-                supportingText = { if (startError != null) Text(startError) else Text("mm:ss or HH:mm:ss.SSS") },
+                supportingText = { if (startError != null) Text(startError) },
                 isError = startError != null,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
@@ -128,7 +123,7 @@ fun TrimEditor(
                         }
                     },
                 label = { Text(if (trimMode == TrimMode.KEEP_SELECTION) "OUT · end" else "Cut end") },
-                supportingText = { if (endError != null) Text(endError) else Text("mm:ss or HH:mm:ss.SSS") },
+                supportingText = { if (endError != null) Text(endError) },
                 isError = endError != null,
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii, imeAction = ImeAction.Done),
@@ -141,9 +136,9 @@ fun TrimEditor(
 
         val totalRemovedMs = if (trimMode == TrimMode.REMOVE_SELECTION && cuts.isNotEmpty()) cuts.sumOf { it.durationMs } else selection.durationMs
         val summary = if (trimMode == TrimMode.KEEP_SELECTION) {
-            "Output duration · ${Timecode.format(exportedDurationMs)}"
+            "Duration · ${Timecode.format(exportedDurationMs)}"
         } else {
-            "Removing ${Timecode.formatCompact(totalRemovedMs)} total  ·  Output ${Timecode.format(exportedDurationMs)}"
+            "Removed ${Timecode.formatCompact(totalRemovedMs)} · Duration ${Timecode.format(exportedDurationMs)}"
         }
         Text(
             summary,

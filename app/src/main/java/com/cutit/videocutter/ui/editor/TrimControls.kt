@@ -243,8 +243,10 @@ fun formatStepLabel(stepMs: Long): String = when {
 }
 
 @Composable
-fun PartsToRemoveCard(
+fun SequenceSummaryCard(
+    durationMs: Long,
     cuts: List<TrimSelection>,
+    keptSegments: List<TrimSelection>,
     selection: TrimSelection,
     activeCutIndex: Int,
     onAddCut: () -> Unit,
@@ -271,7 +273,7 @@ fun PartsToRemoveCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "Parts to Remove (${cuts.size.coerceAtLeast(1)})",
+                    "Sequence Summary",
                     style = MaterialTheme.typography.titleSmall
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -280,7 +282,7 @@ fun PartsToRemoveCard(
                             onClick = onClearCuts,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                         ) {
-                            Text("Clear all", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                            Text("Clear cuts", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
                         }
                     }
                     FilledTonalButton(
@@ -294,40 +296,67 @@ fun PartsToRemoveCard(
             }
 
             val allCuts = if (cuts.isNotEmpty()) cuts else listOf(selection)
+
+            // Generate full sequence of kept and cut segments in chronological order
+            val sequence = buildList {
+                keptSegments.forEach { add(Pair(it, null)) }
+                allCuts.forEachIndexed { index, cut -> add(Pair(cut, index)) }
+            }.sortedBy { it.first.startMs }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                allCuts.forEachIndexed { idx, cut ->
-                    val isSelected = (idx == activeCutIndex) || (cuts.isEmpty() && idx == 0)
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (isSelected) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(
-                            1.dp,
-                            if (isSelected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant
-                        ),
-                        modifier = Modifier.clickable { onSelectCut(idx) }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                sequence.forEach { (segment, cutIndex) ->
+                    if (cutIndex == null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
                         ) {
-                            Text(
-                                "Cut #${idx + 1}: ${Timecode.formatCompact(cut.startMs)} – ${Timecode.formatCompact(cut.endMs)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (isSelected) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
-                            )
-                            if (cuts.size > 1) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Text(
-                                    "×",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.clickable { onRemoveCut(idx) }
+                                    "Keep: ${Timecode.formatCompact(segment.startMs)} – ${Timecode.formatCompact(segment.endMs)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
+                            }
+                        }
+                    } else {
+                        val isSelected = (cutIndex == activeCutIndex) || (cuts.isEmpty() && cutIndex == 0)
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (isSelected) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.outlineVariant
+                            ),
+                            modifier = Modifier.clickable { onSelectCut(cutIndex) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    "Cut #${cutIndex + 1}: ${Timecode.formatCompact(segment.startMs)} – ${Timecode.formatCompact(segment.endMs)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
+                                )
+                                if (cuts.size > 1) {
+                                    Text(
+                                        "×",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.clickable { onRemoveCut(cutIndex) }
+                                    )
+                                }
                             }
                         }
                     }

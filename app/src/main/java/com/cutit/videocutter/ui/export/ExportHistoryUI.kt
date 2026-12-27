@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.aspectRatio
@@ -38,6 +39,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -45,6 +47,9 @@ import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.ui.window.Dialog
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -52,6 +57,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -248,7 +254,7 @@ fun HistoryItemCard(
                         onClick = { RingtoneHelper.setAsTone(context, Uri.parse(item.outputUri), RingtoneTarget.RINGTONE) },
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) { Text("Set Ringtone 🔔", style = MaterialTheme.typography.labelSmall) }
+                    ) { Text("Set ringtone", style = MaterialTheme.typography.labelSmall) }
                 }
             } else if (item.isActive) {
                 OutlinedButton(
@@ -262,113 +268,147 @@ fun HistoryItemCard(
 }
 
 @Composable
-fun HistoryDialog(
-    items: List<ExportHistoryItem>,
-    onDismiss: () -> Unit,
-    onOpen: (ExportHistoryItem) -> Unit,
-    onShare: (ExportHistoryItem) -> Unit,
-    onCancel: (ExportHistoryItem) -> Unit,
-    onRemove: (String) -> Unit,
-    onClearFinished: () -> Unit
+fun ExportHistoryScreen(
+    onNavigateBack: () -> Unit,
+    onSelectVideo: () -> Unit
 ) {
+    val context = LocalContext.current
+    val appContainer = remember(context.applicationContext) {
+        (context.applicationContext as com.cutit.videocutter.CutItApplication).container
+    }
+    val exportFactory = remember(appContainer) {
+        ExportViewModelFactory(appContainer.videoEngine, appContainer.workManager, appContainer.exportHistoryRepository)
+    }
+    val exportViewModel: ExportViewModel = viewModel(factory = exportFactory)
+    val exportState by exportViewModel.uiState.collectAsStateWithLifecycle()
+
+    val items = exportState.history
+    val onOpen = { item: ExportHistoryItem -> openExportedMedia(context, item) }
+    val onShare = { item: ExportHistoryItem -> shareExportedMedia(context, item) }
+    val onCancel = exportViewModel::cancelHistoryExport
+    val onRemove = exportViewModel::removeHistoryItem
+    val onClearFinished = exportViewModel::clearFinishedHistory
+
     var selectedTab by rememberSaveable { mutableStateOf(0) }
+    var selectedStatus by rememberSaveable { mutableIntStateOf(0) }
     val videoItems = remember(items) { items.filter { !it.container.isAudioOnly } }
     val audioItems = remember(items) { items.filter { it.container.isAudioOnly } }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
+    androidx.compose.material3.Scaffold(
+        topBar = {
+            @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+            androidx.compose.material3.TopAppBar(
+                title = { Text("Export History") },
+                navigationIcon = {
+                    IconButton(onClick = onNavigateBack) {
+                        Text("←", style = MaterialTheme.typography.titleLarge)
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 560.dp),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                .fillMaxSize()
+                .padding(padding)
+                .padding(horizontal = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+            androidx.compose.material3.PrimaryTabRow(
+                selectedTabIndex = selectedTab,
+                containerColor = MaterialTheme.colorScheme.surface,
+                contentColor = MaterialTheme.colorScheme.primary
             ) {
+                Tab(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    text = { Text("Videos (${videoItems.size})", style = MaterialTheme.typography.titleSmall) }
+                )
+                Tab(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    text = { Text("Audio (${audioItems.size})", style = MaterialTheme.typography.titleSmall) }
+                )
+            }
+
+            val typedItems = if (selectedTab == 0) videoItems else audioItems
+            val statusFilters = listOf("All", "In progress", "Complete", "Failed")
+            if (typedItems.isNotEmpty()) {
                 Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("🕒", style = MaterialTheme.typography.titleLarge)
-                        Text("Export History", style = MaterialTheme.typography.titleLarge)
-                    }
-                    IconButton(onClick = onDismiss) {
-                        Text("✕", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    statusFilters.forEachIndexed { index, label ->
+                        FilterChip(
+                            selected = selectedStatus == index,
+                            onClick = { selectedStatus = index },
+                            label = { Text(label, maxLines = 1) }
+                        )
                     }
                 }
+            }
+            val currentTabItems = when (selectedStatus) {
+                1 -> typedItems.filter { it.isActive }
+                2 -> typedItems.filter { it.status == ExportHistoryItem.STATUS_COMPLETE }
+                3 -> typedItems.filter { it.status == ExportHistoryItem.STATUS_FAILED }
+                else -> typedItems
+            }
 
-                androidx.compose.material3.PrimaryTabRow(
-                    selectedTabIndex = selectedTab,
-                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                    contentColor = MaterialTheme.colorScheme.primary
-                ) {
-                    Tab(
-                        selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
-                        text = { Text("Videos (${videoItems.size})", style = MaterialTheme.typography.titleSmall) }
-                    )
-                    Tab(
-                        selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
-                        text = { Text("Audios (${audioItems.size})", style = MaterialTheme.typography.titleSmall) }
-                    )
-                }
-
-                val currentTabItems = if (selectedTab == 0) videoItems else audioItems
-
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        if (selectedTab == 0) "Video Exports" else "Audio Exports",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (currentTabItems.any { !it.isActive }) {
-                        TextButton(onClick = onClearFinished) {
-                            Text("Clear finished", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
-                        }
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Spacer(Modifier.weight(1f))
+                if (currentTabItems.any { !it.isActive }) {
+                    TextButton(onClick = onClearFinished) {
+                        Text("Clear finished", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
                     }
                 }
+            }
 
-                if (currentTabItems.isEmpty()) {
-                    Box(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
+            if (currentTabItems.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().weight(1f),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(
+                            if (selectedTab == 0) Icons.Rounded.Movie else Icons.Rounded.AudioFile,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(38.dp)
+                        )
                         Text(
-                            if (selectedTab == 0) "No video exports yet" else "No audio exports yet",
+                            when {
+                                selectedStatus != 0 -> "No exports match this filter"
+                                selectedTab == 0 -> "No video exports yet"
+                                else -> "No audio exports yet"
+                            },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                    }
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .weight(1f, fill = false)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        currentTabItems.forEach { item ->
-                            HistoryItemCard(
-                                item = item,
-                                onOpen = onOpen,
-                                onShare = onShare,
-                                onCancel = onCancel,
-                                onRemove = onRemove
-                            )
+                        if (selectedTab == 0 && selectedStatus == 0) {
+                            androidx.compose.material3.Button(onClick = onSelectVideo) { Text("Select a Video") }
                         }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    currentTabItems.forEach { item ->
+                        HistoryItemCard(
+                            item = item,
+                            onOpen = onOpen,
+                            onShare = onShare,
+                            onCancel = onCancel,
+                            onRemove = onRemove
+                        )
                     }
                 }
             }
