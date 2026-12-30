@@ -30,7 +30,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -44,6 +46,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -65,9 +68,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -167,25 +172,52 @@ private fun CropAndCanvasPanel(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SpeedAndReversePanel(
     editorState: EditorUiState,
     viewModel: EditorViewModel
 ) {
+    val accentRed = Color(0xFFFF5242)
+    val darkTrackColor = Color(0xFF383C4A)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         val speeds = listOf(0.25f, 0.5f, 1f, 1.5f, 2f)
         val speedIndex = speeds.indices.minBy { kotlin.math.abs(speeds[it] - editorState.exportPlaybackSpeed) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Playback Speed", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-            Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(start = 8.dp)) {
-                Text("${speeds[speedIndex]}x", Modifier.padding(horizontal = 10.dp, vertical = 5.dp), color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelMedium)
+            Surface(shape = RoundedCornerShape(10.dp), color = accentRed, modifier = Modifier.padding(start = 8.dp)) {
+                Text("${speeds[speedIndex]}x", Modifier.padding(horizontal = 10.dp, vertical = 5.dp), color = Color.White, style = MaterialTheme.typography.labelMedium)
             }
         }
         Slider(
             value = speedIndex.toFloat(),
             onValueChange = { viewModel.setExportPlaybackSpeed(speeds[it.roundToInt().coerceIn(speeds.indices)]) },
             valueRange = 0f..(speeds.lastIndex).toFloat(),
-            steps = speeds.size - 2
+            steps = speeds.size - 2,
+            colors = SliderDefaults.colors(
+                thumbColor = accentRed,
+                activeTrackColor = accentRed,
+                inactiveTrackColor = darkTrackColor
+            ),
+            thumb = {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .background(accentRed, shape = CircleShape)
+                )
+            },
+            track = { sliderState ->
+                SliderDefaults.Track(
+                    sliderState = sliderState,
+                    modifier = Modifier.height(4.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = accentRed,
+                        activeTrackColor = accentRed,
+                        inactiveTrackColor = darkTrackColor
+                    ),
+                    drawStopIndicator = null
+                )
+            }
         )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             speeds.forEach { Text("${it}x", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
@@ -303,6 +335,8 @@ private fun AudioAndBgmPanel(
                     }
 
                     if (selected) {
+                        val accentRed = Color(0xFFFF5242)
+                        val inactiveBorder = Color(0xFF2C303E)
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text("Mode", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(36.dp))
                             ExternalAudioMode.entries.forEach { mode ->
@@ -310,11 +344,17 @@ private fun AudioAndBgmPanel(
                                 Surface(
                                     modifier = Modifier.weight(1f).height(30.dp).clickable { viewModel.setAudioSegmentMode(segment.id, mode) },
                                     shape = RoundedCornerShape(9.dp),
-                                    color = if (modeSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, if (modeSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
+                                    color = if (modeSelected) accentRed.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, if (modeSelected) accentRed else inactiveBorder)
                                 ) {
                                     androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
-                                        Text(mode.label, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
+                                        Text(
+                                            mode.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (modeSelected) accentRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
                                     }
                                 }
                             }
@@ -328,11 +368,22 @@ private fun AudioAndBgmPanel(
                             segment.volumeRatio,
                             { viewModel.updateAudioSegmentVolume(segment.id, it) }
                         )
-                        Text(
-                            "Trim track    ${Timecode.formatCompact(segment.sourceStartMs)} – ${Timecode.formatCompact(segment.sourceEndMs)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "Trim Track",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "${Timecode.formatCompact(segment.sourceStartMs)} – ${Timecode.formatCompact(segment.sourceEndMs)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         AudioSegmentTimeline(
                             segment = segment,
                             durationMs = editorState.exportedDurationMs.coerceAtLeast(1L),
@@ -381,21 +432,35 @@ private fun AudioSegmentTimeline(
     onTrim: (String, Long, Long) -> Unit
 ) {
     val density = LocalDensity.current
+    val accentRed = Color(0xFFFF5242)
+    val darkTrackColor = Color(0xFF383C4A)
+
     BoxWithConstraints(
-        Modifier.fillMaxWidth().height(32.dp).clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+        Modifier
+            .fillMaxWidth()
+            .height(30.dp)
+            .padding(vertical = 4.dp),
+        contentAlignment = Alignment.CenterStart
     ) {
         val timelineWidthPx = with(density) { maxWidth.toPx() }
         val widthFraction = (segment.sourceDurationMs.toFloat() / durationMs).coerceIn(0.035f, 1f)
-        val segmentWidth = (maxWidth * widthFraction).coerceAtLeast(18.dp)
+        val segmentWidth = (maxWidth * widthFraction).coerceAtLeast(20.dp)
         val maxLeft = (maxWidth - segmentWidth).coerceAtLeast(0.dp)
         val left = (maxWidth * (segment.timelineStartMs.toFloat() / durationMs).coerceIn(0f, 1f))
             .coerceAtMost(maxLeft)
-        Surface(
-            modifier = Modifier
+
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .background(darkTrackColor, shape = CircleShape)
+        )
+
+        Box(
+            Modifier
                 .offset(x = left)
                 .width(segmentWidth)
-                .height(26.dp)
+                .height(30.dp)
                 .pointerInput(segment.id, durationMs, timelineWidthPx) {
                     var originMs = segment.timelineStartMs
                     var draggedMs = 0L
@@ -435,34 +500,88 @@ private fun AudioSegmentTimeline(
                         }
                     )
                 },
-            shape = RoundedCornerShape(7.dp),
-            color = MaterialTheme.colorScheme.primary
+            contentAlignment = Alignment.CenterStart
         ) {
-            Row(Modifier.fillMaxWidth().height(26.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.width(5.dp).height(20.dp).padding(start = 1.dp).background(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f), RoundedCornerShape(3.dp)))
-                Text(
-                    segment.displayName,
-                    modifier = Modifier.weight(1f).padding(horizontal = 5.dp),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Clip
-                )
-                Box(Modifier.width(5.dp).height(20.dp).padding(end = 1.dp).background(MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.9f), RoundedCornerShape(3.dp)))
-            }
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .background(accentRed)
+            )
+            Box(
+                Modifier
+                    .align(Alignment.CenterStart)
+                    .size(14.dp)
+                    .background(accentRed, shape = CircleShape)
+            )
+            Box(
+                Modifier
+                    .align(Alignment.CenterEnd)
+                    .size(14.dp)
+                    .background(accentRed, shape = CircleShape)
+            )
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CompactVolumeSlider(label: String, value: Float, onValueChange: (Float) -> Unit) {
+    val accentRed = Color(0xFFFF5242)
+    val darkTrackColor = Color(0xFF383C4A)
+
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, modifier = Modifier.width(102.dp), style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false)
-        Slider(value = value, onValueChange = onValueChange, valueRange = 0f..2f, modifier = Modifier.weight(1f).height(34.dp))
-        Text("${(value * 100).toInt()}%", modifier = Modifier.width(38.dp), style = MaterialTheme.typography.labelSmall, textAlign = androidx.compose.ui.text.style.TextAlign.End)
+        Text(
+            label,
+            modifier = Modifier.width(95.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            softWrap = false
+        )
+        Slider(
+            value = value,
+            onValueChange = onValueChange,
+            valueRange = 0f..2f,
+            modifier = Modifier
+                .weight(1f)
+                .height(30.dp),
+            colors = SliderDefaults.colors(
+                thumbColor = accentRed,
+                activeTrackColor = accentRed,
+                inactiveTrackColor = darkTrackColor
+            ),
+            thumb = {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .background(accentRed, shape = CircleShape)
+                )
+            },
+            track = { sliderState ->
+                SliderDefaults.Track(
+                    sliderState = sliderState,
+                    modifier = Modifier.height(4.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = accentRed,
+                        activeTrackColor = accentRed,
+                        inactiveTrackColor = darkTrackColor
+                    ),
+                    drawStopIndicator = null
+                )
+            }
+        )
+        Text(
+            "${(value * 100).toInt()}%",
+            modifier = Modifier.width(38.dp),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.End
+        )
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MultiClipMergePanel(
     editorState: EditorUiState,
@@ -520,18 +639,19 @@ private fun MultiClipMergePanel(
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
-                Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                ClipPreviewThumbnail(primaryClipUri)
                 if (editorState.extraClips.isNotEmpty()) {
                     Icon(
                         Icons.Rounded.DragIndicator,
                         contentDescription = "Drag to reorder first clip",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(28.dp)
                             .pointerInput(latestClipIds) {
                                 var dragDistance = 0f
                                 detectDragGestures(
@@ -540,7 +660,7 @@ private fun MultiClipMergePanel(
                                         dragDistance += amount.y
                                     },
                                     onDragEnd = {
-                                        val moveBy = (dragDistance / 72.dp.toPx()).roundToInt()
+                                        val moveBy = (dragDistance / 64.dp.toPx()).roundToInt()
                                         val targetPosition = moveBy.coerceIn(0, latestClipIds.size)
                                         if (targetPosition > 0) onReorderClip(null, targetPosition)
                                         dragDistance = 0f
@@ -550,13 +670,17 @@ private fun MultiClipMergePanel(
                             }
                     )
                 }
+                ClipPreviewThumbnail(primaryClipUri)
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("1. $primaryClipName", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     val primaryDuration = (editorState.durationMs - editorState.extraClips.sumOf { it.editedDurationMs }).coerceAtLeast(0L)
                     Text(Timecode.formatCompact(primaryDuration), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (editorState.extraClips.isNotEmpty()) {
-                    IconButton(onClick = onRemovePrimaryClip) {
+                    IconButton(
+                        onClick = onRemovePrimaryClip,
+                        modifier = Modifier.size(36.dp)
+                    ) {
                         Text("×", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.error)
                     }
                 }
@@ -572,10 +696,10 @@ private fun MultiClipMergePanel(
                     expandedClipId = if (expandedClipId == clip.id) null else clip.id
                 }
             ) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Column(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
                     Row(
                         Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -583,7 +707,7 @@ private fun MultiClipMergePanel(
                             contentDescription = "Drag to reorder clip",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(28.dp)
                                 .pointerInput(clip.id) {
                                     var dragDistance = 0f
                                     detectDragGestures(
@@ -592,7 +716,7 @@ private fun MultiClipMergePanel(
                                             dragDistance += amount.y
                                         },
                                         onDragEnd = {
-                                            val rowDistance = 72.dp.toPx()
+                                            val rowDistance = 64.dp.toPx()
                                             val moveBy = (dragDistance / rowDistance).roundToInt()
                                             val currentIndex = latestClipIds.indexOf(clip.id) + 1
                                             if (currentIndex > 0 && moveBy != 0) {
@@ -604,14 +728,16 @@ private fun MultiClipMergePanel(
                                         onDragCancel = { dragDistance = 0f }
                                     )
                                 }
-                                .padding(end = 6.dp)
                         )
                         ClipPreviewThumbnail(clip.uri)
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text("${idx + 2}. ${clip.displayName}", style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(Timecode.formatCompact(clip.editedDurationMs), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        IconButton(onClick = { viewModel.removeExtraClip(clip.id) }) {
+                        IconButton(
+                            onClick = { viewModel.removeExtraClip(clip.id) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
                             Text("×", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.error)
                         }
                     }
@@ -634,19 +760,59 @@ private fun MultiClipMergePanel(
                                     clip.cropRect
                                 )
                             },
-                            valueRange = 0f..clip.durationMs.coerceAtLeast(1L).toFloat()
+                            valueRange = 0f..clip.durationMs.coerceAtLeast(1L).toFloat(),
+                            startThumb = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .background(MaterialTheme.colorScheme.primary, shape = CircleShape)
+                                )
+                            },
+                            endThumb = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .background(MaterialTheme.colorScheme.primary, shape = CircleShape)
+                                )
+                            }
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text("Speed", style = MaterialTheme.typography.labelMedium)
                             Text("${String.format(Locale.ROOT, "%.2f", clip.playbackSpeed)}×", modifier = Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelMedium)
                         }
+                        val accentRed = Color(0xFFFF5242)
+                        val darkTrackColor = Color(0xFF383C4A)
                         Slider(
                             value = clip.playbackSpeed,
                             onValueChange = { speed ->
                                 val snapped = listOf(0.25f, 0.5f, 1f, 1.5f, 2f).minBy { kotlin.math.abs(it - speed) }
                                 viewModel.updateClipEdit(clip.id, clip.sourceStartMs, clipEnd, snapped, clip.cropRect)
                             },
-                            valueRange = 0.25f..2f
+                            valueRange = 0.25f..2f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = accentRed,
+                                activeTrackColor = accentRed,
+                                inactiveTrackColor = darkTrackColor
+                            ),
+                            thumb = {
+                                Box(
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .background(accentRed, shape = CircleShape)
+                                )
+                            },
+                            track = { sliderState ->
+                                SliderDefaults.Track(
+                                    sliderState = sliderState,
+                                    modifier = Modifier.height(4.dp),
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = accentRed,
+                                        activeTrackColor = accentRed,
+                                        inactiveTrackColor = darkTrackColor
+                                    ),
+                                    drawStopIndicator = null
+                                )
+                            }
                         )
                     }
                 }
