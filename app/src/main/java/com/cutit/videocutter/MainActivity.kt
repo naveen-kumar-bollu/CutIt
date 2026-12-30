@@ -26,7 +26,9 @@ class MainActivity : ComponentActivity() {
             val settings by appSettings.state.collectAsStateWithLifecycle()
             CutItTheme(
                 themeMode = settings.themeMode,
-                dynamicColor = settings.dynamicColor
+                dynamicColor = settings.dynamicColor,
+                appFont = settings.appFont,
+                useMonoLabels = settings.useMonoLabels
             ) {
                 AppNavigation(
                     incomingVideoUri = incomingVideoUri,

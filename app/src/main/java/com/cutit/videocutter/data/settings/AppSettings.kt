@@ -2,6 +2,7 @@ package com.cutit.videocutter.data.settings
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.cutit.videocutter.ui.theme.AppFont
 import com.cutit.videocutter.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,7 +15,9 @@ data class SettingsSnapshot(
     val saveDirectly: Boolean = true,
     val snapToKeyframes: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.DARK,
-    val dynamicColor: Boolean = false
+    val dynamicColor: Boolean = false,
+    val appFont: AppFont = AppFont.SYSTEM,
+    val useMonoLabels: Boolean = false
 )
 
 /**
@@ -80,6 +83,22 @@ class AppSettings(context: Context) {
             publish()
         }
 
+    var appFont: AppFont
+        get() = runCatching {
+            AppFont.valueOf(prefs.getString(KEY_APP_FONT, AppFont.SYSTEM.name) ?: AppFont.SYSTEM.name)
+        }.getOrDefault(AppFont.SYSTEM)
+        set(value) {
+            prefs.edit().putString(KEY_APP_FONT, value.name).apply()
+            publish()
+        }
+
+    var useMonoLabels: Boolean
+        get() = prefs.getBoolean(KEY_USE_MONO_LABELS, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_USE_MONO_LABELS, value).apply()
+            publish()
+        }
+
     private fun publish() {
         sharedState?.value = readSnapshot(prefs)
     }
@@ -93,6 +112,8 @@ class AppSettings(context: Context) {
         private const val KEY_SNAP_KEYFRAMES = "snap_keyframes"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_DYNAMIC_COLOR = "dynamic_color"
+        private const val KEY_APP_FONT = "app_font"
+        private const val KEY_USE_MONO_LABELS = "use_mono_labels"
 
         @Volatile
         private var sharedState: MutableStateFlow<SettingsSnapshot>? = null
@@ -115,7 +136,11 @@ class AppSettings(context: Context) {
             themeMode = runCatching {
                 ThemeMode.valueOf(prefs.getString(KEY_THEME_MODE, ThemeMode.DARK.name) ?: ThemeMode.DARK.name)
             }.getOrDefault(ThemeMode.DARK),
-            dynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, false)
+            dynamicColor = prefs.getBoolean(KEY_DYNAMIC_COLOR, false),
+            appFont = runCatching {
+                AppFont.valueOf(prefs.getString(KEY_APP_FONT, AppFont.SYSTEM.name) ?: AppFont.SYSTEM.name)
+            }.getOrDefault(AppFont.SYSTEM),
+            useMonoLabels = prefs.getBoolean(KEY_USE_MONO_LABELS, false)
         )
     }
 }

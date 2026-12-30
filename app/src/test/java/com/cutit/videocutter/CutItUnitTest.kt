@@ -331,4 +331,20 @@ class CutItUnitTest {
         assertFalse(OutputContainer.MP4 in containers)
         assertFalse(OutputContainer.GIF in containers)
     }
+
+    @Test
+    fun defaultTypographyUsesSystemFont() {
+        val defaultSettings = com.cutit.videocutter.data.settings.SettingsSnapshot()
+        assertEquals(com.cutit.videocutter.ui.theme.AppFont.SYSTEM, defaultSettings.appFont)
+        assertFalse(defaultSettings.useMonoLabels)
+
+        val defaultType = com.cutit.videocutter.ui.theme.buildTypography()
+        assertEquals(androidx.compose.ui.text.font.FontFamily.Default, defaultType.bodyMedium.fontFamily)
+        assertEquals(androidx.compose.ui.text.font.FontFamily.Default, defaultType.labelMedium.fontFamily)
+        assertEquals(androidx.compose.ui.text.font.FontFamily.Default, defaultType.titleLarge.fontFamily)
+
+        val monoLabelsType = com.cutit.videocutter.ui.theme.buildTypography(useMonoLabels = true)
+        assertEquals(androidx.compose.ui.text.font.FontFamily.Default, monoLabelsType.bodyMedium.fontFamily)
+        assertEquals(com.cutit.videocutter.ui.theme.JetBrainsMonoFontFamily, monoLabelsType.labelMedium.fontFamily)
+    }
 }

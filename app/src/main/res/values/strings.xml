@@ -36,6 +36,10 @@
     <string name="settings_appearance">Appearance</string>
     <string name="settings_about">About &amp; Legal</string>
     <string name="settings_theme">App theme</string>
+    <string name="settings_font">App font</string>
+    <string name="settings_font_desc">Uses your phone’s default font unless changed</string>
+    <string name="settings_mono_labels">Monospace labels &amp; timecodes</string>
+    <string name="settings_mono_labels_desc">Use JetBrains Mono for medium labels and numeric readouts</string>
     <string name="settings_dynamic_color">Material You colors</string>
     <string name="settings_dynamic_color_desc">Match accent colors to your wallpaper on Android 12+</string>
     <string name="settings_looping">Default preview looping</string>

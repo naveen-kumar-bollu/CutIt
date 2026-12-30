@@ -8,6 +8,7 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 
 enum class ThemeMode(val label: String) {
@@ -78,6 +79,8 @@ private val CutItLightColorScheme = lightColorScheme(
 fun CutItTheme(
     themeMode: ThemeMode = ThemeMode.DARK,
     dynamicColor: Boolean = false,
+    appFont: AppFont = AppFont.SYSTEM,
+    useMonoLabels: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val isDark = when (themeMode) {
@@ -93,9 +96,12 @@ fun CutItTheme(
         isDark -> CutItDarkColorScheme
         else -> CutItLightColorScheme
     }
+    val typography = remember(appFont, useMonoLabels) {
+        buildTypography(appFont = appFont, useMonoLabels = useMonoLabels)
+    }
     MaterialTheme(
         colorScheme = colorScheme,
-        typography = Typography,
+        typography = typography,
         content = content
     )
 }

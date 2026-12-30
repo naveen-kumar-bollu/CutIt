@@ -5,9 +5,12 @@ import android.net.Uri
 import android.os.Build
 import android.widget.Toast
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -21,6 +24,7 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,7 +51,9 @@ import com.cutit.videocutter.BuildConfig
 import com.cutit.videocutter.CutItApplication
 import com.cutit.videocutter.R
 import com.cutit.videocutter.ui.home.OpenSourceLicensesDialog
+import com.cutit.videocutter.ui.theme.AppFont
 import com.cutit.videocutter.ui.theme.ThemeMode
+import com.cutit.videocutter.ui.theme.toFontFamily
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -217,6 +223,48 @@ fun SettingsScreen(onNavigateBack: () -> Unit) {
                     }
                 }
             }
+
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.settings_font)) },
+                supportingContent = { Text(stringResource(R.string.settings_font_desc)) }
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AppFont.entries.forEach { font ->
+                    FilterChip(
+                        selected = snapshot.appFont == font,
+                        onClick = { settings.appFont = font },
+                        label = {
+                            Text(
+                                text = font.label,
+                                fontFamily = font.toFontFamily(),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        },
+                        modifier = Modifier.testTag("settings_font_${font.name.lowercase()}")
+                    )
+                }
+            }
+
+            ListItem(
+                headlineContent = { Text(stringResource(R.string.settings_mono_labels)) },
+                supportingContent = { Text(stringResource(R.string.settings_mono_labels_desc)) },
+                trailingContent = {
+                    Switch(
+                        checked = snapshot.useMonoLabels,
+                        onCheckedChange = { settings.useMonoLabels = it }
+                    )
+                },
+                modifier = Modifier
+                    .testTag("settings_mono_labels_item")
+                    .clickable { settings.useMonoLabels = !snapshot.useMonoLabels }
+            )
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 ListItem(
