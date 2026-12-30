@@ -23,6 +23,7 @@ import com.cutit.videocutter.domain.model.OutputContainer
 import com.cutit.videocutter.domain.model.ResolutionPreset
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
+import com.cutit.videocutter.domain.model.VideoAdjustments
 import com.cutit.videocutter.domain.model.computeKeptSegments
 import com.cutit.videocutter.domain.model.isCopyCompatibleWith
 import kotlinx.coroutines.Dispatchers
@@ -296,11 +297,12 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         }
 
         val isAudioOnly = request.outputContainer.isAudioOnly
+        val isGif = request.outputContainer.isAnimatedImage
         val activeStreams = sourceAnalysis.streams.filter { it.index in request.selectedStreamIndexes }
-        val selectedStreams = if (isAudioOnly) {
-            activeStreams.filter { it.type == MediaStreamType.AUDIO }
-        } else {
-            activeStreams
+        val selectedStreams = when {
+            isAudioOnly -> activeStreams.filter { it.type == MediaStreamType.AUDIO }
+            isGif -> activeStreams.filter { it.type == MediaStreamType.VIDEO }
+            else -> activeStreams
         }
         require(selectedStreams.isNotEmpty()) {
             if (isAudioOnly) "Select at least one audio stream for audio-only export"
@@ -308,7 +310,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         }
 
         val hasVideo = selectedStreams.any { it.type == MediaStreamType.VIDEO }
-        val hasAudio = selectedStreams.any { it.type == MediaStreamType.AUDIO }
+        val hasAudio = !isGif && selectedStreams.any { it.type == MediaStreamType.AUDIO }
         if (isAudioOnly) {
             require(hasAudio) { "Select at least one audio stream for audio-only export" }
         } else {
@@ -377,9 +379,10 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
 
         val hasCrop = request.cropRect != null && !request.cropRect.isDefault
         val hasCanvasBlur = request.canvasAspectRatio != CanvasAspectRatio.ORIGINAL
+        val hasAdjustments = !request.adjustments.isDefault
         val hasSpeed = request.playbackSpeed != 1.0f && request.playbackSpeed > 0f
         val hasReverse = request.isReversed
-        val audioTracks = request.audioSegments.filter { it.uri.isNotBlank() }.ifEmpty {
+        val audioTracks = if (isGif) emptyList() else request.audioSegments.filter { it.uri.isNotBlank() }.ifEmpty {
             request.externalAudio?.takeIf { it.uri.isNotBlank() }?.let { track ->
                 listOf(AudioTimelineSegment(
                     uri = track.uri,
@@ -398,23 +401,25 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         val hasAudioFilters = request.fadeInSeconds > 0f || request.fadeOutSeconds > 0f || request.volumeBoostRatio != 1.0f
 
         val needsVideoEncode = hasVideo && (
-            request.mode == ExportMode.PRECISION ||
+            isGif ||
+                request.mode == ExportMode.PRECISION ||
                 request.resolutionPreset != ResolutionPreset.ORIGINAL ||
                 !isVideoCopyCompatible ||
                 hasCrop ||
                 hasCanvasBlur ||
+                hasAdjustments ||
                 hasSpeed ||
                 hasReverse ||
                 hasExtraInputs
             )
-        val needsAudioEncode = hasExternalAudio || (hasAnyAudio && (
+        val needsAudioEncode = !isGif && (hasExternalAudio || (hasAnyAudio && (
             request.mode == ExportMode.PRECISION ||
                 !isAudioCopyCompatible ||
                 hasAudioFilters ||
                 hasSpeed ||
                 hasReverse ||
                 hasExtraInputs
-            ))
+            )))
         val needsReencode = needsVideoEncode || needsAudioEncode
 
         if (needsReencode) {
@@ -508,7 +513,8 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                             cropRect = request.cropRect,
                             playbackSpeed = request.playbackSpeed,
                             isReversed = request.isReversed,
-                            canvasAspectRatio = request.canvasAspectRatio
+                            canvasAspectRatio = request.canvasAspectRatio,
+                            adjustments = request.adjustments
                         )
                         val aFilterOps = buildList {
                             buildAudioFilterChain(request, request.exportDurationMs).takeIf(String::isNotBlank)?.let(::add)
@@ -520,7 +526,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                         var finalVLabel = "[v0_0]"
                         var finalALabel = "[a0_0]"
                         val replaceOriginalAudio = audioTracks.any { it.mode == ExternalAudioMode.REPLACE_ORIGINAL }
-                        val hasOrigAudio = !replaceOriginalAudio && hasAnyAudio
+                        val hasOrigAudio = !isGif && !replaceOriginalAudio && hasAnyAudio
                         val hasMainVideo = videoStream != null && !isAudioOnly
 
                         val filterComplex = buildString {
@@ -589,6 +595,12 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                                 }
                             }
 
+                            if (hasMainVideo && isGif) {
+                                val gifScale = if (request.resolutionPreset == ResolutionPreset.ORIGINAL) "min(480,iw)" else "min(${request.resolutionPreset.maxHeight ?: 480},iw)"
+                                append("${finalVLabel}fps=12,scale=$gifScale:-1:flags=lanczos,split[gif0][gif1];[gif0]palettegen=stats_mode=diff[gifp];[gif1][gifp]paletteuse=dither=bayer:bayer_scale=3[vgif];")
+                                finalVLabel = "[vgif]"
+                            }
+
                             if (hasOrigAudio) {
                                 if (aFilterOps.isNotBlank()) {
                                     append("${finalALabel}${aFilterOps}[aorig_filt];")
@@ -604,8 +616,18 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                                     if (duration <= 0L) return@mapIndexedNotNull null
                                     val label = "[aext_$index]"
                                     val delay = track.timelineStartMs.coerceAtLeast(0L)
+                                    val durationSec = duration / 1_000.0
+                                    val fadeIn = track.fadeInSeconds.coerceIn(0f, durationSec.toFloat() / 2f)
+                                    val fadeOut = track.fadeOutSeconds.coerceIn(0f, durationSec.toFloat() / 2f)
+                                    val segFadeOps = buildList {
+                                        if (fadeIn > 0f) add("afade=t=in:st=0:d=${String.format(Locale.ROOT, "%.2f", fadeIn)}")
+                                        if (fadeOut > 0f) {
+                                            val st = (durationSec - fadeOut).coerceAtLeast(0.0)
+                                            add("afade=t=out:st=${String.format(Locale.ROOT, "%.3f", st)}:d=${String.format(Locale.ROOT, "%.2f", fadeOut)}")
+                                        }
+                                    }.joinToString(",").let { if (it.isNotBlank()) ",$it" else "" }
                                     append("[${firstAudioInputIndex + index}:a]atrim=start=${seconds(track.sourceStartMs)}:duration=${seconds(duration)},")
-                                    append("asetpts=PTS-STARTPTS,adelay=${delay}:all=1,volume=${track.volumeRatio.coerceIn(0f, 2f)}$label;")
+                                    append("asetpts=PTS-STARTPTS$segFadeOps,adelay=${delay}:all=1,volume=${track.volumeRatio.coerceIn(0f, 2f)}$label;")
                                     label
                                 }
                                 val mixInputs = buildList {
@@ -632,19 +654,19 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
 
                         if (hasVideo && !isAudioOnly) {
                             addAll(listOf("-map", finalVLabel))
-                            addAll(videoEncoderArgs(request.outputContainer))
+                            if (!isGif) addAll(videoEncoderArgs(request.outputContainer, request.resolutionPreset))
                         } else if (isAudioOnly) {
                             add("-vn")
                         }
 
-                        if (hasAnyAudio || hasAudioInputs) {
+                        if (!isGif && (hasAnyAudio || hasAudioInputs)) {
                             addAll(listOf("-map", finalALabel))
                             addAll(audioEncoderArgs(request.outputContainer))
                         } else {
                             add("-an")
                         }
-                        addAll(listOf("-map_metadata", "0"))
-                        addAll(listOf("-avoid_negative_ts", "make_zero"))
+                        if (!isGif) addAll(listOf("-map_metadata", "0"))
+                        if (!isGif) addAll(listOf("-avoid_negative_ts", "make_zero"))
                     }
 
                     if (request.outputContainer in setOf(OutputContainer.MP4, OutputContainer.MOV, OutputContainer.M4A)) {
@@ -659,23 +681,28 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                 }
             }
             check(stagedOutput.isFile && stagedOutput.length() > 0L) { "FFmpeg created an empty output file" }
-            val outputProbe = FFprobeKit.getMediaInformation(stagedOutput.absolutePath)
-            check(ReturnCode.isSuccess(outputProbe.returnCode)) {
-                outputProbe.failStackTrace ?: outputProbe.output ?: "The exported file could not be validated"
-            }
-            val outputAnalysis = checkNotNull(outputProbe.mediaInformation) {
-                "FFprobe returned no information for the exported file"
-            }
-            val expectedStreamType = if (isAudioOnly) MediaStreamType.AUDIO else MediaStreamType.VIDEO
-            check(outputAnalysis.streams.orEmpty().any { it.type?.equals(expectedStreamType.name.lowercase(), true) == true }) {
-                if (isAudioOnly) "FFmpeg finished, but the exported file has no playable audio stream"
-                else "FFmpeg finished, but the exported file has no playable video stream"
+            if (!isGif) {
+                val outputProbe = FFprobeKit.getMediaInformation(stagedOutput.absolutePath)
+                check(ReturnCode.isSuccess(outputProbe.returnCode)) {
+                    outputProbe.failStackTrace ?: outputProbe.output ?: "The exported file could not be validated"
+                }
+                val outputAnalysis = checkNotNull(outputProbe.mediaInformation) {
+                    "FFprobe returned no information for the exported file"
+                }
+                val expectedStreamType = if (isAudioOnly) MediaStreamType.AUDIO else MediaStreamType.VIDEO
+                check(outputAnalysis.streams.orEmpty().any { it.type?.equals(expectedStreamType.name.lowercase(), true) == true }) {
+                    if (isAudioOnly) "FFmpeg finished, but the exported file has no playable audio stream"
+                    else "FFmpeg finished, but the exported file has no playable video stream"
+                }
             }
             val destinationUri = Uri.parse(request.outputUri)
             publishStagedOutput(stagedOutput, destinationUri)
-            val publishedAnalysis = inspect(destinationUri)
-            check(publishedAnalysis.streams.any { it.type == expectedStreamType }) {
-                "The destination did not retain a playable ${expectedStreamType.name.lowercase()} stream"
+            if (!isGif) {
+                val expectedStreamType = if (isAudioOnly) MediaStreamType.AUDIO else MediaStreamType.VIDEO
+                val publishedAnalysis = inspect(destinationUri)
+                check(publishedAnalysis.streams.any { it.type == expectedStreamType }) {
+                    "The destination did not retain a playable ${expectedStreamType.name.lowercase()} stream"
+                }
             }
             trySend(ExportEvent.Completed)
         } catch (error: Exception) {
@@ -879,7 +906,8 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         cropRect: CropRect? = null,
         playbackSpeed: Float = 1.0f,
         isReversed: Boolean = false,
-        canvasAspectRatio: CanvasAspectRatio = CanvasAspectRatio.ORIGINAL
+        canvasAspectRatio: CanvasAspectRatio = CanvasAspectRatio.ORIGINAL,
+        adjustments: VideoAdjustments = VideoAdjustments()
     ): String {
         val filters = buildList {
             buildCropFilter(cropRect)?.let { add(it) }
@@ -892,6 +920,22 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                 90 -> add("transpose=1")
                 180 -> add("transpose=2,transpose=2")
                 270 -> add("transpose=2")
+            }
+            if (adjustments.flipHorizontal) add("hflip")
+            if (adjustments.flipVertical) add("vflip")
+            if (kotlin.math.abs(adjustments.brightness) >= 0.005f ||
+                kotlin.math.abs(adjustments.contrast - 1f) >= 0.005f ||
+                kotlin.math.abs(adjustments.saturation - 1f) >= 0.005f
+            ) {
+                add(
+                    String.format(
+                        Locale.ROOT,
+                        "eq=brightness=%.3f:contrast=%.3f:saturation=%.3f",
+                        adjustments.brightness.coerceIn(-0.5f, 0.5f),
+                        adjustments.contrast.coerceIn(0.5f, 2.0f),
+                        adjustments.saturation.coerceIn(0.0f, 2.0f)
+                    )
+                )
             }
             resolutionPreset.maxHeight?.let { maxH ->
                 add("scale=-2:'min($maxH,ih)'")
@@ -916,17 +960,17 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                 val fadeOutStart = (totalSec - request.fadeOutSeconds).coerceAtLeast(0.0)
                 add("afade=t=out:st=${String.format(Locale.ROOT, "%.3f", fadeOutStart)}:d=${request.fadeOutSeconds}")
             }
-            if (request.volumeBoostRatio != 1.0f && request.volumeBoostRatio > 0f) {
+            if (request.volumeBoostRatio != 1.0f && request.volumeBoostRatio >= 0f) {
                 add("volume=${request.volumeBoostRatio}")
             }
         }.joinToString(",")
     }
 
-    /** Encoders supplied by the LGPL `ffmpeg-kit-full` artifact. */
-    private fun videoEncoderArgs(container: OutputContainer): List<String> = when (container) {
+    /** Encoders supplied by the LGPL `ffmpeg-kit-full` artifact with resolution-aware bitrates. */
+    private fun videoEncoderArgs(container: OutputContainer, resolutionPreset: ResolutionPreset): List<String> = when (container) {
         OutputContainer.MP4, OutputContainer.MOV, OutputContainer.MKV -> listOf(
             "-c:v", "libopenh264",
-            "-b:v", "5M",
+            "-b:v", resolutionPreset.targetBitrate,
             // Regular IDR/keyframes keep merged exports seekable in Android players.
             "-g", "60",
             "-profile:v", "constrained_baseline",
@@ -934,7 +978,12 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         )
         OutputContainer.WEBM -> listOf(
             "-c:v", "libvpx-vp9",
-            "-b:v", "4M",
+            "-b:v", when (resolutionPreset) {
+                ResolutionPreset.P480 -> "1M"
+                ResolutionPreset.P720 -> "2M"
+                ResolutionPreset.P1080 -> "4M"
+                ResolutionPreset.ORIGINAL -> "4M"
+            },
             "-deadline", "realtime",
             "-cpu-used", "6",
             "-pix_fmt", "yuv420p"
@@ -950,6 +999,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
             listOf("-c:a", "aac", "-b:a", "192k")
         OutputContainer.WEBM -> listOf("-c:a", "libopus", "-b:a", "160k")
         OutputContainer.OGG -> listOf("-c:a", "libvorbis", "-qscale:a", "5")
+        OutputContainer.GIF -> emptyList()
     }
 
     private fun seconds(milliseconds: Long): String =

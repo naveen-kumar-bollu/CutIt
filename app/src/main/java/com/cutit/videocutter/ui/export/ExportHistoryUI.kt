@@ -1,16 +1,15 @@
 package com.cutit.videocutter.ui.export
 
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.os.Build
-import android.view.TextureView
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
+import android.text.format.DateUtils
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,106 +17,67 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Gif
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.PrimaryTabRow
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AudioFile
-import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.ui.window.Dialog
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackParameters
-import androidx.media3.common.Player
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.SeekParameters
-import androidx.work.WorkManager
-import com.cutit.videocutter.R
-import com.cutit.videocutter.data.media.MediaStoreOutputHelper
+import com.cutit.videocutter.CutItApplication
 import com.cutit.videocutter.data.media.RingtoneHelper
 import com.cutit.videocutter.data.media.RingtoneTarget
-import com.cutit.videocutter.data.repository.DefaultVideoMetadataRepository
 import com.cutit.videocutter.data.repository.ExportHistoryItem
-import com.cutit.videocutter.data.repository.ExportHistoryRepository
-import com.cutit.videocutter.domain.model.OutputContainer
-import com.cutit.videocutter.domain.model.TrimMode
-import com.cutit.videocutter.domain.model.TrimSelection
 import com.cutit.videocutter.domain.timecode.Timecode
-import com.cutit.videocutter.media.engine.FfmpegVideoEngine
-import com.cutit.videocutter.ui.components.ClipRangeControl
-import com.cutit.videocutter.ui.editor.EditorUiState
-import com.cutit.videocutter.ui.editor.EditorViewModel
-import com.cutit.videocutter.ui.editor.TrimEditor
-import com.cutit.videocutter.ui.editor.VideoMetadataUiState
-import com.cutit.videocutter.ui.editor.VideoMetadataViewModel
-import com.cutit.videocutter.ui.editor.VideoMetadataViewModelFactory
-import com.cutit.videocutter.ui.export.ExportPanel
-import com.cutit.videocutter.ui.export.ExportUiState
-import com.cutit.videocutter.ui.export.ExportViewModel
-import com.cutit.videocutter.ui.export.ExportViewModelFactory
-import com.cutit.videocutter.ui.export.formatFileSize
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-import kotlinx.coroutines.delay
-import java.util.Locale
-import kotlin.math.roundToLong
-
-
-
-fun openExportedMedia(context: android.content.Context, item: ExportHistoryItem) {
+fun openExportedMedia(context: Context, item: ExportHistoryItem) {
     runCatching {
         context.startActivity(
             Intent(Intent.ACTION_VIEW)
@@ -125,11 +85,11 @@ fun openExportedMedia(context: android.content.Context, item: ExportHistoryItem)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         )
     }.onFailure {
-        android.widget.Toast.makeText(context, "No app could open this export", android.widget.Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "No app could open this export", Toast.LENGTH_SHORT).show()
     }
 }
 
-fun shareExportedMedia(context: android.content.Context, item: ExportHistoryItem) {
+fun shareExportedMedia(context: Context, item: ExportHistoryItem) {
     runCatching {
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = item.container.mimeType
@@ -138,10 +98,16 @@ fun shareExportedMedia(context: android.content.Context, item: ExportHistoryItem
         }
         context.startActivity(Intent.createChooser(shareIntent, "Share ${item.displayName ?: "export"}"))
     }.onFailure {
-        android.widget.Toast.makeText(context, "Could not share this file", android.widget.Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "Could not share this file", Toast.LENGTH_SHORT).show()
     }
 }
 
+private enum class HistorySort(val label: String) {
+    NEWEST("Newest"),
+    OLDEST("Oldest"),
+    NAME("Name"),
+    SIZE("Size")
+}
 
 @Composable
 fun RecentExports(
@@ -149,6 +115,7 @@ fun RecentExports(
     onOpen: (ExportHistoryItem) -> Unit,
     onShare: (ExportHistoryItem) -> Unit,
     onCancel: (ExportHistoryItem) -> Unit,
+    onRetry: (ExportHistoryItem) -> Unit = {},
     onRemove: (String) -> Unit,
     onClearFinished: () -> Unit
 ) {
@@ -160,13 +127,23 @@ fun RecentExports(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
     ) {
         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 Column {
                     Text("Recent exports", style = MaterialTheme.typography.titleMedium)
-                    Text("Saved on this device (${items.size})", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "Saved on this device (${items.size})",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 if (hasFinished) {
-                    TextButton(onClick = onClearFinished) { Text("Clear finished", color = MaterialTheme.colorScheme.primary) }
+                    TextButton(onClick = onClearFinished) {
+                        Text("Clear finished", color = MaterialTheme.colorScheme.primary)
+                    }
                 }
             }
             items.take(6).forEach { item ->
@@ -175,6 +152,7 @@ fun RecentExports(
                     onOpen = onOpen,
                     onShare = onShare,
                     onCancel = onCancel,
+                    onRetry = onRetry,
                     onRemove = onRemove
                 )
             }
@@ -188,14 +166,63 @@ fun HistoryItemCard(
     onOpen: (ExportHistoryItem) -> Unit,
     onShare: (ExportHistoryItem) -> Unit,
     onCancel: (ExportHistoryItem) -> Unit,
+    onRetry: (ExportHistoryItem) -> Unit = {},
     onRemove: (String) -> Unit
 ) {
     val context = LocalContext.current
+    var showToneDialog by remember { mutableStateOf(false) }
+
+    if (showToneDialog) {
+        AlertDialog(
+            onDismissRequest = { showToneDialog = false },
+            title = { Text("Use audio as…") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        RingtoneTarget.RINGTONE to "Ringtone",
+                        RingtoneTarget.NOTIFICATION to "Notification sound",
+                        RingtoneTarget.ALARM to "Alarm sound"
+                    ).forEach { (target, label) ->
+                        OutlinedButton(
+                            onClick = {
+                                showToneDialog = false
+                                RingtoneHelper.setAsTone(context, Uri.parse(item.outputUri), target)
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) { Text(label) }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showToneDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    val relativeTime = remember(item.createdAtMs) {
+        DateUtils.getRelativeTimeSpanString(
+            item.createdAtMs,
+            System.currentTimeMillis(),
+            DateUtils.MINUTE_IN_MILLIS,
+            DateUtils.FORMAT_ABBREV_RELATIVE
+        ).toString()
+    }
+
     Column(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh).padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            HistoryMediaThumbnail(item = item)
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     item.displayName ?: "${item.container.name} · ${item.mode.name.replace('_', ' ').lowercase()}",
@@ -207,11 +234,14 @@ fun HistoryItemCard(
                     add(item.container.name)
                     if (item.durationMs > 0L) add(Timecode.formatCompact(item.durationMs))
                     item.fileSizeBytes?.let { add(formatFileSize(it)) }
+                    add(relativeTime)
                 }.joinToString(" · ")
                 Text(
                     metaLine,
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     when (item.status) {
@@ -230,13 +260,21 @@ fun HistoryItemCard(
                 )
             }
             if (!item.isActive) {
-                TextButton(
-                    onClick = { onRemove(item.workId) },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                ) { Text("×", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.titleMedium) }
+                IconButton(onClick = { onRemove(item.workId) }) {
+                    Icon(
+                        Icons.Rounded.Close,
+                        contentDescription = "Remove from history",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             if (item.status == ExportHistoryItem.STATUS_COMPLETE) {
                 OutlinedButton(
                     onClick = { onOpen(item) },
@@ -246,15 +284,27 @@ fun HistoryItemCard(
                 FilledTonalButton(
                     onClick = { onShare(item) },
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                 ) { Text("Share") }
                 if (item.container.isAudioOnly) {
                     OutlinedButton(
-                        onClick = { RingtoneHelper.setAsTone(context, Uri.parse(item.outputUri), RingtoneTarget.RINGTONE) },
+                        onClick = { showToneDialog = true },
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                    ) { Text("Set ringtone", style = MaterialTheme.typography.labelSmall) }
+                    ) { Text("Set tone…", style = MaterialTheme.typography.labelSmall) }
+                }
+            } else if (item.status == ExportHistoryItem.STATUS_FAILED && item.requestJsonPath != null) {
+                FilledTonalButton(
+                    onClick = { onRetry(item) },
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Text("Retry", modifier = Modifier.padding(start = 6.dp))
                 }
             } else if (item.isActive) {
                 OutlinedButton(
@@ -268,16 +318,78 @@ fun HistoryItemCard(
 }
 
 @Composable
+private fun HistoryMediaThumbnail(item: ExportHistoryItem) {
+    val context = LocalContext.current
+    val loadThumb = item.status == ExportHistoryItem.STATUS_COMPLETE && !item.container.isAudioOnly && !item.container.isAnimatedImage
+    val bitmap by produceState<Bitmap?>(null, item.outputUri, loadThumb) {
+        if (!loadThumb) {
+            value = null
+            return@produceState
+        }
+        value = withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, Uri.parse(item.outputUri))
+                val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                if (frame != null && frame.width > 160) {
+                    val h = (frame.height * 120f / frame.width).toInt().coerceAtLeast(1)
+                    Bitmap.createScaledBitmap(frame, 120, h, true).also { scaled ->
+                        if (scaled !== frame) frame.recycle()
+                    }
+                } else frame
+            } catch (_: Exception) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+    }
+    Box(
+        modifier = Modifier
+            .size(width = 56.dp, height = 42.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap!!.asImageBitmap(),
+                contentDescription = "Export preview thumbnail",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        } else {
+            Icon(
+                imageVector = when {
+                    item.container.isAudioOnly -> Icons.Rounded.AudioFile
+                    item.container.isAnimatedImage -> Icons.Rounded.Gif
+                    else -> Icons.Rounded.Movie
+                },
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
 fun ExportHistoryScreen(
     onNavigateBack: () -> Unit,
     onSelectVideo: () -> Unit
 ) {
     val context = LocalContext.current
     val appContainer = remember(context.applicationContext) {
-        (context.applicationContext as com.cutit.videocutter.CutItApplication).container
+        (context.applicationContext as CutItApplication).container
     }
     val exportFactory = remember(appContainer) {
-        ExportViewModelFactory(appContainer.videoEngine, appContainer.workManager, appContainer.exportHistoryRepository)
+        ExportViewModelFactory(
+            appContainer.videoEngine,
+            appContainer.workManager,
+            appContainer.exportHistoryRepository,
+            context.applicationContext
+        )
     }
     val exportViewModel: ExportViewModel = viewModel(factory = exportFactory)
     val exportState by exportViewModel.uiState.collectAsStateWithLifecycle()
@@ -286,22 +398,31 @@ fun ExportHistoryScreen(
     val onOpen = { item: ExportHistoryItem -> openExportedMedia(context, item) }
     val onShare = { item: ExportHistoryItem -> shareExportedMedia(context, item) }
     val onCancel = exportViewModel::cancelHistoryExport
+    val onRetry = { item: ExportHistoryItem ->
+        val started = exportViewModel.retryExport(context, item)
+        if (!started) {
+            Toast.makeText(context, "Could not retry this export", Toast.LENGTH_SHORT).show()
+        }
+    }
     val onRemove = exportViewModel::removeHistoryItem
     val onClearFinished = exportViewModel::clearFinishedHistory
 
-    var selectedTab by rememberSaveable { mutableStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var selectedStatus by rememberSaveable { mutableIntStateOf(0) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var sortIndex by rememberSaveable { mutableIntStateOf(0) }
+    val currentSort = HistorySort.entries.getOrElse(sortIndex) { HistorySort.NEWEST }
+
     val videoItems = remember(items) { items.filter { !it.container.isAudioOnly } }
     val audioItems = remember(items) { items.filter { it.container.isAudioOnly } }
 
-    androidx.compose.material3.Scaffold(
+    Scaffold(
         topBar = {
-            @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-            androidx.compose.material3.TopAppBar(
+            TopAppBar(
                 title = { Text("Export History") },
                 navigationIcon = {
                     IconButton(onClick = onNavigateBack) {
-                        Text("←", style = MaterialTheme.typography.titleLarge)
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
                     }
                 }
             )
@@ -312,9 +433,9 @@ fun ExportHistoryScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .padding(horizontal = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            androidx.compose.material3.PrimaryTabRow(
+            PrimaryTabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = MaterialTheme.colorScheme.surface,
                 contentColor = MaterialTheme.colorScheme.primary
@@ -322,7 +443,7 @@ fun ExportHistoryScreen(
                 Tab(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    text = { Text("Videos (${videoItems.size})", style = MaterialTheme.typography.titleSmall) }
+                    text = { Text("Videos & GIF (${videoItems.size})", style = MaterialTheme.typography.titleSmall) }
                 )
                 Tab(
                     selected = selectedTab == 1,
@@ -332,8 +453,25 @@ fun ExportHistoryScreen(
             }
 
             val typedItems = if (selectedTab == 0) videoItems else audioItems
-            val statusFilters = listOf("All", "In progress", "Complete", "Failed")
             if (typedItems.isNotEmpty()) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text("Search exports") },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                    trailingIcon = {
+                        if (searchQuery.isNotBlank()) {
+                            IconButton(onClick = { searchQuery = "" }) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Clear search")
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                val statusFilters = listOf("All", "In progress", "Complete", "Failed")
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -347,11 +485,27 @@ fun ExportHistoryScreen(
                     }
                 }
             }
-            val currentTabItems = when (selectedStatus) {
-                1 -> typedItems.filter { it.isActive }
-                2 -> typedItems.filter { it.status == ExportHistoryItem.STATUS_COMPLETE }
-                3 -> typedItems.filter { it.status == ExportHistoryItem.STATUS_FAILED }
-                else -> typedItems
+
+            val filteredItems = remember(typedItems, selectedStatus, searchQuery, currentSort) {
+                val statusFiltered = when (selectedStatus) {
+                    1 -> typedItems.filter { it.isActive }
+                    2 -> typedItems.filter { it.status == ExportHistoryItem.STATUS_COMPLETE }
+                    3 -> typedItems.filter { it.status == ExportHistoryItem.STATUS_FAILED }
+                    else -> typedItems
+                }
+                val q = searchQuery.trim().lowercase()
+                val searched = if (q.isEmpty()) statusFiltered else {
+                    statusFiltered.filter {
+                        it.displayName.orEmpty().lowercase().contains(q) ||
+                            it.container.name.lowercase().contains(q)
+                    }
+                }
+                when (currentSort) {
+                    HistorySort.NEWEST -> searched.sortedByDescending { it.createdAtMs }
+                    HistorySort.OLDEST -> searched.sortedBy { it.createdAtMs }
+                    HistorySort.NAME -> searched.sortedBy { (it.displayName ?: it.container.name).lowercase() }
+                    HistorySort.SIZE -> searched.sortedByDescending { it.fileSizeBytes ?: 0L }
+                }
             }
 
             Row(
@@ -359,15 +513,23 @@ fun ExportHistoryScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Spacer(Modifier.weight(1f))
-                if (currentTabItems.any { !it.isActive }) {
+                if (typedItems.isNotEmpty()) {
+                    FilterChip(
+                        selected = sortIndex != 0,
+                        onClick = { sortIndex = (sortIndex + 1) % HistorySort.entries.size },
+                        label = { Text("Sort: ${currentSort.label}") }
+                    )
+                } else {
+                    Spacer(Modifier.size(1.dp))
+                }
+                if (filteredItems.any { !it.isActive }) {
                     TextButton(onClick = onClearFinished) {
                         Text("Clear finished", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
                     }
                 }
             }
 
-            if (currentTabItems.isEmpty()) {
+            if (filteredItems.isEmpty()) {
                 Box(
                     modifier = Modifier.fillMaxWidth().weight(1f),
                     contentAlignment = Alignment.Center
@@ -381,15 +543,15 @@ fun ExportHistoryScreen(
                         )
                         Text(
                             when {
-                                selectedStatus != 0 -> "No exports match this filter"
+                                searchQuery.isNotBlank() || selectedStatus != 0 -> "No exports match this filter"
                                 selectedTab == 0 -> "No video exports yet"
                                 else -> "No audio exports yet"
                             },
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (selectedTab == 0 && selectedStatus == 0) {
-                            androidx.compose.material3.Button(onClick = onSelectVideo) { Text("Select a Video") }
+                        if (selectedTab == 0 && selectedStatus == 0 && searchQuery.isBlank()) {
+                            Button(onClick = onSelectVideo) { Text("Select a Video") }
                         }
                     }
                 }
@@ -401,12 +563,13 @@ fun ExportHistoryScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    currentTabItems.forEach { item ->
+                    filteredItems.forEach { item ->
                         HistoryItemCard(
                             item = item,
                             onOpen = onOpen,
                             onShare = onShare,
                             onCancel = onCancel,
+                            onRetry = onRetry,
                             onRemove = onRemove
                         )
                     }

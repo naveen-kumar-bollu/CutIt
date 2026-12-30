@@ -22,7 +22,7 @@ fun AppNavigation(
     incomingVideoUri: Uri?,
     onIncomingVideoConsumed: () -> Unit
 ) {
-    var currentScreen by remember { mutableStateOf(Screen.HOME) }
+    var currentScreen by rememberSaveable { mutableStateOf(Screen.HOME) }
     var autoOpenVideoPicker by rememberSaveable { mutableStateOf(false) }
     val stateHolder = rememberSaveableStateHolder()
     BackHandler(enabled = currentScreen != Screen.HOME) {

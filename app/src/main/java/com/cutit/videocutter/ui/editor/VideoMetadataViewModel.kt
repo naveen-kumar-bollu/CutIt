@@ -9,13 +9,14 @@ import com.cutit.videocutter.domain.model.VideoMetadata
 import com.cutit.videocutter.media.metadata.VideoThumbnail
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.ensureActive
 
 data class VideoMetadataUiState(
     val isLoading: Boolean = false,
@@ -30,6 +31,7 @@ class VideoMetadataViewModel(private val repository: VideoMetadataRepository) : 
     private val _uiState = MutableStateFlow(VideoMetadataUiState())
     val uiState: StateFlow<VideoMetadataUiState> = _uiState.asStateFlow()
     private var loadJob: Job? = null
+    private var waveformJob: Job? = null
     private var rangeThumbnailJob: Job? = null
     private var loadedUri: Uri? = null
     private var loadedMetadata: VideoMetadata? = null
@@ -37,6 +39,7 @@ class VideoMetadataViewModel(private val repository: VideoMetadataRepository) : 
 
     fun load(uri: Uri) {
         loadJob?.cancel()
+        waveformJob?.cancel()
         rangeThumbnailJob?.cancel()
         loadedUri = uri
         loadedMetadata = null
@@ -46,11 +49,19 @@ class VideoMetadataViewModel(private val repository: VideoMetadataRepository) : 
             try {
                 val metadata = repository.inspect(uri)
                 currentCoroutineContext().ensureActive()
-                val amplitudes = repository.loadAudioAmplitudes(uri, count = 120)
-                currentCoroutineContext().ensureActive()
                 if (loadedUri != uri) return@launch
                 loadedMetadata = metadata
-                _uiState.value = VideoMetadataUiState(metadata = metadata, audioAmplitudes = amplitudes)
+                // Emit metadata immediately so video thumbnails and UI don't wait on FFmpeg waveform scanning.
+                _uiState.value = VideoMetadataUiState(metadata = metadata)
+
+                if (metadata.isAudioOnly) {
+                    waveformJob = viewModelScope.launch {
+                        val amplitudes = repository.loadAudioAmplitudes(uri, count = 120)
+                        if (loadedUri == uri) {
+                            _uiState.update { it.copy(audioAmplitudes = amplitudes) }
+                        }
+                    }
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -64,8 +75,7 @@ class VideoMetadataViewModel(private val repository: VideoMetadataRepository) : 
     /** Debounced and cached thumbnail extraction following the visible timeline window. */
     fun loadThumbnailsForRange(uri: Uri, startMs: Long, endMs: Long) {
         val metadata = loadedMetadata ?: return
-        if (loadedUri != uri || endMs <= startMs) return
-        // Quantize to 200ms buckets so tiny slider movements don't thrash MediaMetadataRetriever.
+        if (loadedUri != uri || metadata.isAudioOnly || endMs <= startMs) return
         val bucketStart = (startMs / 200L) * 200L
         val bucketEnd = ((endMs + 199L) / 200L) * 200L
         val cacheKey = Triple(uri, bucketStart, bucketEnd)
@@ -74,17 +84,17 @@ class VideoMetadataViewModel(private val repository: VideoMetadataRepository) : 
         rangeThumbnailJob?.cancel()
         rangeThumbnailJob = viewModelScope.launch {
             delay(220L)
-            _uiState.value = _uiState.value.copy(isLoadingThumbnails = true)
+            _uiState.update { it.copy(isLoadingThumbnails = true) }
             try {
                 val thumbnails = repository.loadThumbnails(uri, metadata, startMs, endMs, count = 10)
                 if (loadedUri == uri) {
                     lastLoadedRangeKey = cacheKey
-                    _uiState.value = _uiState.value.copy(thumbnails = thumbnails, isLoadingThumbnails = false)
+                    _uiState.update { it.copy(thumbnails = thumbnails, isLoadingThumbnails = false) }
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                if (loadedUri == uri) _uiState.value = _uiState.value.copy(isLoadingThumbnails = false)
+                if (loadedUri == uri) _uiState.update { it.copy(isLoadingThumbnails = false) }
             }
         }
     }

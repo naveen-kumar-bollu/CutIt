@@ -2,15 +2,24 @@ package com.cutit.videocutter.ui.export
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.FilterChip
@@ -26,21 +35,21 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.Tune
 import com.cutit.videocutter.data.media.MediaStoreOutputHelper
 import com.cutit.videocutter.domain.model.ExportMode
 import com.cutit.videocutter.domain.model.MediaStream
 import com.cutit.videocutter.domain.model.MediaStreamType
 import com.cutit.videocutter.domain.model.OutputContainer
 import com.cutit.videocutter.domain.model.ResolutionPreset
+import com.cutit.videocutter.domain.model.VideoMetadata
+import com.cutit.videocutter.domain.timecode.Timecode
 import java.util.Locale
 
 @Composable
@@ -51,15 +60,18 @@ fun ExportPanel(
     onQuickExport: (OutputContainer) -> Unit,
     onChooseOutput: (OutputContainer) -> Unit,
     onDismiss: () -> Unit,
+    sourceMetadata: VideoMetadata? = null,
     directSaveByDefault: Boolean = true,
     editSummary: String? = null,
     forcedReencode: Boolean = false,
+    forcedReencodeReason: String? = null,
     modifier: Modifier = Modifier
 ) {
-    var showAdvanced by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    var showAdvanced by rememberSaveable { mutableStateOf(false) }
     val compatible = state.compatibleContainers()
     val audioOnly = state.isAudioOnlySelected
-    val visibleFormats = compatible.filter { it.isAudioOnly == audioOnly }
+    val isGif = state.isGifSelected
+    val visibleFormats = if (audioOnly) compatible.filter { it.isAudioOnly } else compatible.filterNot { it.isAudioOnly }
     val audioFormats = compatible.filter { it.isAudioOnly }
     val videoFormats = compatible.filterNot { it.isAudioOnly }
     val directSaveAvailable = MediaStoreOutputHelper.isDirectSaveSupported
@@ -70,19 +82,36 @@ fun ExportPanel(
         state.selectedStreamIndexes.any { id -> streams.any { it.index == id && it.type == MediaStreamType.VIDEO } }
     }
     val canExport = !state.isInspecting && !state.isExporting && state.selectedContainer != null && hasPrimaryStream && exportedDurationMs > 0L
+    val estimatedBytes = viewModel.estimateOutputBytes(sourceMetadata, exportedDurationMs)
 
     Column(
         modifier = modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Export Settings", modifier = Modifier.weight(1f), style = MaterialTheme.typography.headlineSmall)
+            Column(Modifier.weight(1f)) {
+                Text("Export Settings", style = MaterialTheme.typography.headlineSmall)
+                val durationSummary = buildList {
+                    sourceMetadata?.durationMs?.takeIf { it > 0L }?.let { add("Source ${Timecode.formatCompact(it)}") }
+                    if (exportedDurationMs > 0L) add("Output ${Timecode.formatCompact(exportedDurationMs)}")
+                    estimatedBytes?.let { add("~${formatFileSize(it)}") }
+                }.joinToString(" · ")
+                if (durationSummary.isNotBlank()) {
+                    Text(durationSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+                }
+            }
             IconButton(onClick = onDismiss) {
                 Icon(Icons.Rounded.Close, contentDescription = "Close export settings")
             }
         }
         if (!editSummary.isNullOrBlank()) {
-            Text(editSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                editSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
 
         when {
@@ -95,6 +124,31 @@ fun ExportPanel(
                 TextButton(onClick = viewModel::retryInspection) { Text("Retry") }
             }
             state.analysis != null -> {
+                val hasVideo = streams.any { it.type == MediaStreamType.VIDEO }
+                if (hasVideo) {
+                    SettingsLabel("QUICK PRESETS")
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ExportPreset.entries.forEach { preset ->
+                            val isSelected = when (preset) {
+                                ExportPreset.ORIGINAL -> !audioOnly && !isGif && state.resolutionPreset == ResolutionPreset.ORIGINAL && state.selectedMode == ExportMode.FAST_STREAM_COPY
+                                ExportPreset.WHATSAPP_480P -> state.resolutionPreset == ResolutionPreset.P480 && !isGif && !audioOnly
+                                ExportPreset.SOCIAL_720P -> state.resolutionPreset == ResolutionPreset.P720 && !isGif && !audioOnly
+                                ExportPreset.AUDIO_MP3 -> state.selectedContainer == OutputContainer.MP3
+                                ExportPreset.GIF -> isGif
+                            }
+                            FilterChip(
+                                selected = isSelected,
+                                enabled = !state.isExporting && (preset != ExportPreset.AUDIO_MP3 || state.hasAvailableAudio),
+                                onClick = { viewModel.applyPreset(preset) },
+                                label = { Text(preset.label, maxLines = 1, softWrap = false) }
+                            )
+                        }
+                    }
+                }
+
                 SettingsLabel("FORMAT")
                 FormatGrid(
                     formats = if (visibleFormats.isNotEmpty()) visibleFormats else compatible,
@@ -103,26 +157,29 @@ fun ExportPanel(
                     onSelect = viewModel::selectContainer
                 )
 
-                SettingsLabel("PROCESSING MODE")
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ExportMode.entries.forEach { mode ->
-                        val fast = mode == ExportMode.FAST_STREAM_COPY
-                        ExportModeCard(
-                            modifier = Modifier.weight(1f),
-                            title = if (fast) "Fast (Lossless)" else "Exact (Re-encode)",
-                            detail = if (fast) "Instant, original quality" else "Frame-accurate cuts",
-                            selected = state.selectedMode == mode || (forcedReencode && !fast && state.selectedMode != ExportMode.PRECISION),
-                            enabled = !state.isExporting && !(forcedReencode && fast),
-                            onClick = { viewModel.selectMode(mode) }
+                if (!isGif) {
+                    SettingsLabel("PROCESSING MODE")
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ExportMode.entries.forEach { mode ->
+                            val fast = mode == ExportMode.FAST_STREAM_COPY
+                            ExportModeCard(
+                                modifier = Modifier.weight(1f),
+                                title = if (fast) "Fast (Lossless)" else "Exact (Re-encode)",
+                                detail = if (fast) "Instant, original quality" else "Frame-accurate & filters",
+                                selected = state.selectedMode == mode || (forcedReencode && !fast && state.selectedMode != ExportMode.PRECISION),
+                                enabled = !state.isExporting && !(forcedReencode && fast),
+                                onClick = { viewModel.selectMode(mode) }
+                            )
+                        }
+                    }
+                    if (forcedReencode) {
+                        Text(
+                            if (!forcedReencodeReason.isNullOrBlank()) "Exact mode required for: $forcedReencodeReason."
+                            else "Exact mode is required for this edit.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                }
-                if (forcedReencode) {
-                    Text(
-                        "Exact mode is required for this edit.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
 
                 if (!audioOnly) {
@@ -135,7 +192,13 @@ fun ExportPanel(
                                     selected = state.resolutionPreset == preset,
                                     onClick = { viewModel.setResolutionPreset(preset) },
                                     enabled = !state.isExporting,
-                                    label = { Text(if (preset == ResolutionPreset.ORIGINAL) "Original" else preset.label, maxLines = 1, softWrap = false) }
+                                    label = {
+                                        Text(
+                                            if (preset == ResolutionPreset.ORIGINAL) "Original" else preset.label,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 )
                             }
                             repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
@@ -143,14 +206,14 @@ fun ExportPanel(
                     }
                 }
 
-                if (state.hasAvailableAudio) {
+                if (state.hasAvailableAudio && !isGif) {
                     SettingsLabel("AUDIO")
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Text("Volume", modifier = Modifier.weight(0.75f), style = MaterialTheme.typography.bodyMedium)
                         Slider(
                             value = state.volumeBoostRatio,
                             onValueChange = viewModel::setVolumeBoostRatio,
-                            valueRange = 1f..2f,
+                            valueRange = 0f..2f,
                             enabled = !state.isExporting,
                             modifier = Modifier.weight(2f)
                         )
@@ -177,7 +240,7 @@ fun ExportPanel(
                                 selected = state.rotationDegrees == degrees,
                                 onClick = { viewModel.setRotation(degrees) },
                                 enabled = !state.isExporting,
-                                label = { Text(if (degrees == 0) "0°" else "${degrees}°", maxLines = 1, softWrap = false) }
+                                label = { Text("${degrees}°", maxLines = 1, softWrap = false) }
                             )
                         }
                     }
@@ -188,10 +251,17 @@ fun ExportPanel(
                     shape = RoundedCornerShape(14.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
-                    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Icon(Icons.Rounded.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                         Text("Advanced · Streams (${streams.size})", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.titleSmall)
-                        Text(if (showAdvanced) "⌃" else "⌄", color = MaterialTheme.colorScheme.primary)
+                        Icon(
+                            if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
                     }
                 }
                 if (showAdvanced) {
@@ -201,7 +271,7 @@ fun ExportPanel(
                             FormatGrid(audioFormats, state.selectedContainer, !state.isExporting, viewModel::selectContainer)
                         }
                         if (videoFormats.isNotEmpty()) {
-                            SettingsLabel("VIDEO FORMAT")
+                            SettingsLabel("VIDEO & GIF FORMAT")
                             FormatGrid(videoFormats, state.selectedContainer, !state.isExporting, viewModel::selectContainer)
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -216,9 +286,19 @@ fun ExportPanel(
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Folder, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     val savePath = if (directSaveAvailable && directSaveByDefault) {
-                        if (audioOnly) "Music" else "Movies/Videos"
+                        when {
+                            isGif -> "Pictures/CutIt"
+                            audioOnly -> "Music"
+                            else -> "Movies/CutIt"
+                        }
                     } else "Choose location"
-                    Text("Save to: $savePath", Modifier.weight(1f).padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(
+                        "Save to: $savePath",
+                        Modifier.weight(1f).padding(start = 10.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     TextButton(
                         onClick = { state.selectedContainer?.let { onDismiss(); onChooseOutput(it) } },
                         enabled = canExport
@@ -233,9 +313,16 @@ fun ExportPanel(
                     },
                     enabled = canExport,
                     shape = RoundedCornerShape(16.dp),
-                    contentPadding = PaddingValues(vertical = 13.dp),
+                    contentPadding = PaddingValues(vertical = 14.dp),
                     modifier = Modifier.fillMaxWidth()
-                ) { Text(if (audioOnly) "Export Audio" else "Export Video", style = MaterialTheme.typography.titleSmall) }
+                ) {
+                    val actionLabel = when {
+                        isGif -> "Export GIF"
+                        audioOnly -> "Export Audio"
+                        else -> "Export Video"
+                    }
+                    Text(actionLabel, style = MaterialTheme.typography.titleSmall)
+                }
             }
         }
 
@@ -290,14 +377,26 @@ private fun ExportModeCard(
     onClick: () -> Unit
 ) {
     Surface(
-        modifier = modifier.clickable(enabled = enabled, onClick = onClick),
+        modifier = modifier.heightIn(min = 56.dp).clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(14.dp),
         color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
         border = BorderStroke(1.dp, if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
     ) {
         Column(Modifier.padding(horizontal = 10.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, style = MaterialTheme.typography.labelLarge, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                title,
+                style = MaterialTheme.typography.labelLarge,
+                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                detail,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -333,9 +432,16 @@ private fun StreamRow(stream: MediaStream, checked: Boolean, enabled: Boolean, o
         add(stream.codec)
         add("#${stream.index}")
     }.joinToString(" · ")
-    Row(Modifier.fillMaxWidth().clickable(enabled = enabled, onClick = onToggle), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = enabled, onClick = onToggle),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Checkbox(checked = checked, enabled = enabled, onCheckedChange = { onToggle() })
-        Text("$type · $details", style = MaterialTheme.typography.bodyMedium, color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            "$type · $details",
+            style = MaterialTheme.typography.bodyMedium,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+        )
     }
 }
 

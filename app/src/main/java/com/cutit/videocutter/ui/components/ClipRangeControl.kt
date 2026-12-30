@@ -39,6 +39,7 @@ import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
 import com.cutit.videocutter.domain.timecode.Timecode
 import com.cutit.videocutter.media.metadata.VideoThumbnail
+import com.cutit.videocutter.ui.theme.CutItPlayhead
 import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -88,8 +89,9 @@ fun ClipRangeControl(
 
     val trackColor = MaterialTheme.colorScheme.surfaceVariant
     val keepColor = MaterialTheme.colorScheme.primary
+    val handleGripColor = MaterialTheme.colorScheme.onPrimary
     val removeColor = MaterialTheme.colorScheme.error
-    val playheadColor = Color(0xFFFF5C72)
+    val playheadColor = CutItPlayhead
     val keyframeTickColor = Color.White.copy(alpha = 0.55f)
     val imageBitmaps = remember(thumbnails) { thumbnails.map { it.bitmap.asImageBitmap() } }
 
@@ -185,7 +187,8 @@ fun ClipRangeControl(
                                 dragSelection = workingSelection
                             }
                             1 -> {
-                                val endMs = value.coerceIn((workingSelection.startMs + 1L).coerceAtMost(durationMs), durationMs)
+                                val snapped = maybeSnapToKeyframe(value)
+                                val endMs = snapped.coerceIn((workingSelection.startMs + 1L).coerceAtMost(durationMs), durationMs)
                                 workingSelection = workingSelection.copy(endMs = endMs)
                                 dragSelection = workingSelection
                             }
@@ -390,7 +393,7 @@ fun ClipRangeControl(
             )
             val gripX = left + handleWidth / 2f
             drawLine(
-                color = Color(0xFF071320),
+                color = handleGripColor,
                 start = Offset(gripX, handleTop + handleHeight * 0.30f),
                 end = Offset(gripX, handleTop + handleHeight * 0.70f),
                 strokeWidth = 2.dp.toPx(),

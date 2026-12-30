@@ -11,40 +11,59 @@ import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import androidx.core.app.NotificationCompat
 import androidx.work.CoroutineWorker
+import androidx.work.Data
 import androidx.work.ForegroundInfo
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.cutit.videocutter.R
 import com.cutit.videocutter.data.repository.ExportHistoryItem
 import com.cutit.videocutter.data.repository.ExportHistoryRepository
+import com.cutit.videocutter.domain.model.AudioTimelineSegment
+import com.cutit.videocutter.domain.model.CanvasAspectRatio
+import com.cutit.videocutter.domain.model.CropAspectRatio
+import com.cutit.videocutter.domain.model.CropRect
 import com.cutit.videocutter.domain.model.ExportEvent
 import com.cutit.videocutter.domain.model.ExportMode
 import com.cutit.videocutter.domain.model.ExportRequest
-import com.cutit.videocutter.domain.model.AudioTimelineSegment
 import com.cutit.videocutter.domain.model.ExternalAudioMode
+import com.cutit.videocutter.domain.model.ExternalAudioTrack
 import com.cutit.videocutter.domain.model.ExtraClipItem
-import com.cutit.videocutter.domain.model.CropRect
-import com.cutit.videocutter.domain.model.CropAspectRatio
 import com.cutit.videocutter.domain.model.OutputContainer
 import com.cutit.videocutter.domain.model.ResolutionPreset
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
+import com.cutit.videocutter.domain.model.VideoAdjustments
 import com.cutit.videocutter.media.engine.FfmpegVideoEngine
 import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.UUID
 
-/** Runs a local export as persistent, user-visible work. All request data is URI/scalar only. */
+/**
+ * Runs a local export as persistent, user-visible work.
+ * Full requests are stored as JSON in filesDir/export-requests/ to avoid WorkManager's 10 KB Data limit
+ * and to support retrying failed exports cleanly.
+ */
 class ExportWorker(
     appContext: Context,
     params: WorkerParameters
 ) : CoroutineWorker(appContext, params) {
     override suspend fun doWork(): Result {
-        val request = runCatching { readRequest() }.getOrElse {
+        val requestFilePath = inputData.getString(KEY_REQUEST_FILE)
+        val request = runCatching {
+            if (!requestFilePath.isNullOrBlank() && File(requestFilePath).isFile) {
+                parseRequestJson(File(requestFilePath).readText())
+            } else {
+                readLegacyRequest()
+            }
+        }.getOrElse {
             return Result.failure(workDataOf(KEY_ERROR to (it.message ?: "Invalid export request")))
         }
         val outputUri = Uri.parse(request.outputUri)
         val outputName = request.outputDisplayName ?: queryDisplayName(outputUri)
         val history = ExportHistoryRepository(applicationContext)
-        val exportDurationMs = inputData.getLong(KEY_EXPORT_DURATION, request.selection.durationMs)
+        val exportDurationMs = inputData.getLong(KEY_EXPORT_DURATION, request.exportDurationMs.takeIf { it > 0L } ?: request.selection.durationMs)
         val requestWithDuration = request.copy(exportDurationMs = exportDurationMs)
 
         fun saveHistory(status: String, progress: Int, message: String? = null, fileSizeBytes: Long? = null) {
@@ -62,15 +81,14 @@ class ExportWorker(
                     message = message,
                     displayName = outputName,
                     durationMs = exportDurationMs,
-                    fileSizeBytes = fileSizeBytes
+                    fileSizeBytes = fileSizeBytes,
+                    requestJsonPath = requestFilePath
                 )
             )
         }
 
         saveHistory(ExportHistoryItem.STATUS_RUNNING, 0, "Preparing export")
         return try {
-            // Foreground promotion is required for reliable long-running local media processing.
-            // If Android rejects it, fail visibly instead of silently running as killable background work.
             setForeground(foregroundInfo("Preparing export", 0))
             var completed = false
             var lastNotifiedPercent = -1
@@ -104,7 +122,7 @@ class ExportWorker(
                     requestWithDuration.outputContainer
                 )
             ) {
-                "Export finished, but Android could not publish it in the expected Videos/Music folder"
+                "Export finished, but Android could not publish it in the expected destination folder"
             }
             val finalSize = queryFileSize(outputUri)
             saveHistory(ExportHistoryItem.STATUS_COMPLETE, 100, "Export complete", finalSize)
@@ -120,7 +138,7 @@ class ExportWorker(
         }
     }
 
-    private fun readRequest(): ExportRequest {
+    private fun readLegacyRequest(): ExportRequest {
         val input = inputData.getString(KEY_INPUT) ?: error("Missing input video")
         val output = inputData.getString(KEY_OUTPUT) ?: error("Missing output file")
         val start = inputData.getLong(KEY_START, -1L)
@@ -137,8 +155,7 @@ class ExportWorker(
             ?.let { runCatching { ResolutionPreset.valueOf(it) }.getOrNull() }
             ?: ResolutionPreset.ORIGINAL
         val outputName = inputData.getString(KEY_OUTPUT_NAME)
-        val cutsRaw = inputData.getString(KEY_CUTS)
-        val cuts = cutsRaw.orEmpty().split(';').mapNotNull { pair ->
+        val cuts = inputData.getString(KEY_CUTS).orEmpty().split(';').mapNotNull { pair ->
             val parts = pair.split(',')
             if (parts.size == 2) {
                 val s = parts[0].toLongOrNull()
@@ -155,89 +172,40 @@ class ExportWorker(
         val cropRight = inputData.getFloat(KEY_CROP_RIGHT, -1f)
         val cropBottom = inputData.getFloat(KEY_CROP_BOTTOM, -1f)
         val cropPreset = inputData.getString(KEY_CROP_PRESET)
-            ?.let { runCatching { com.cutit.videocutter.domain.model.CropAspectRatio.valueOf(it) }.getOrNull() }
-            ?: com.cutit.videocutter.domain.model.CropAspectRatio.FREE
+            ?.let { runCatching { CropAspectRatio.valueOf(it) }.getOrNull() }
+            ?: CropAspectRatio.FREE
         val cropRect = if (cropLeft >= 0f && cropTop >= 0f && cropRight > cropLeft && cropBottom > cropTop) {
-            com.cutit.videocutter.domain.model.CropRect(cropLeft, cropTop, cropRight, cropBottom, cropPreset)
+            CropRect(cropLeft, cropTop, cropRight, cropBottom, cropPreset)
         } else null
 
         val canvasRatio = inputData.getString(KEY_CANVAS_RATIO)
-            ?.let { runCatching { com.cutit.videocutter.domain.model.CanvasAspectRatio.valueOf(it) }.getOrNull() }
-            ?: com.cutit.videocutter.domain.model.CanvasAspectRatio.ORIGINAL
+            ?.let { runCatching { CanvasAspectRatio.valueOf(it) }.getOrNull() }
+            ?: CanvasAspectRatio.ORIGINAL
 
         val speed = inputData.getFloat(KEY_PLAYBACK_SPEED, 1.0f)
         val isReversed = inputData.getBoolean(KEY_IS_REVERSED, false)
-
         val extAudioUri = inputData.getString(KEY_EXT_AUDIO_URI)
-        val extAudioName = inputData.getString(KEY_EXT_AUDIO_NAME) ?: "External Audio"
-        val extAudioDur = inputData.getLong(KEY_EXT_AUDIO_DUR, 0L)
-        val extAudioStart = inputData.getLong(KEY_EXT_AUDIO_START, 0L)
-        val extAudioEnd = inputData.getLong(KEY_EXT_AUDIO_END, 0L)
-        val extAudioVol = inputData.getFloat(KEY_EXT_AUDIO_VOL, 1.0f)
-        val extAudioMode = inputData.getString(KEY_EXT_AUDIO_MODE)
-            ?.let { runCatching { com.cutit.videocutter.domain.model.ExternalAudioMode.valueOf(it) }.getOrNull() }
-            ?: com.cutit.videocutter.domain.model.ExternalAudioMode.OVERLAY_MIX
-
         val externalAudio = if (!extAudioUri.isNullOrBlank()) {
-            com.cutit.videocutter.domain.model.ExternalAudioTrack(
+            ExternalAudioTrack(
                 uri = extAudioUri,
-                displayName = extAudioName,
-                durationMs = extAudioDur,
-                startMs = extAudioStart,
-                endMs = extAudioEnd,
-                volumeRatio = extAudioVol,
-                mode = extAudioMode
+                displayName = inputData.getString(KEY_EXT_AUDIO_NAME) ?: "External Audio",
+                durationMs = inputData.getLong(KEY_EXT_AUDIO_DUR, 0L),
+                startMs = inputData.getLong(KEY_EXT_AUDIO_START, 0L),
+                endMs = inputData.getLong(KEY_EXT_AUDIO_END, 0L),
+                volumeRatio = inputData.getFloat(KEY_EXT_AUDIO_VOL, 1.0f),
+                mode = inputData.getString(KEY_EXT_AUDIO_MODE)
+                    ?.let { runCatching { ExternalAudioMode.valueOf(it) }.getOrNull() }
+                    ?: ExternalAudioMode.OVERLAY_MIX
             )
         } else null
 
-        val extraInputsRaw = inputData.getString(KEY_EXTRA_INPUTS)
-        val extraInputUris = extraInputsRaw.orEmpty().split(';').filter { it.isNotBlank() }
-        val audioSegments = runCatching {
-            val array = org.json.JSONArray(inputData.getString(KEY_AUDIO_SEGMENTS).orEmpty())
-            List(array.length()) { index ->
-                val item = array.getJSONObject(index)
-                AudioTimelineSegment(
-                    id = item.optString("id"),
-                    uri = item.getString("uri"),
-                    displayName = item.optString("name", "Audio"),
-                    mediaDurationMs = item.optLong("duration", 0L),
-                    sourceStartMs = item.optLong("in", 0L),
-                    sourceEndMs = item.optLong("out", 0L),
-                    timelineStartMs = item.optLong("at", 0L),
-                    volumeRatio = item.optDouble("volume", 1.0).toFloat(),
-                    mode = runCatching { ExternalAudioMode.valueOf(item.optString("mode")) }
-                        .getOrDefault(ExternalAudioMode.OVERLAY_MIX)
-                )
-            }
-        }.getOrDefault(emptyList())
-        val extraClips = runCatching {
-            val array = org.json.JSONArray(inputData.getString(KEY_EXTRA_CLIPS).orEmpty())
-            List(array.length()) { index ->
-                val item = array.getJSONObject(index)
-                val crop = if (item.optBoolean("hasCrop")) CropRect(
-                    leftFrac = item.optDouble("left", 0.0).toFloat(),
-                    topFrac = item.optDouble("top", 0.0).toFloat(),
-                    rightFrac = item.optDouble("right", 1.0).toFloat(),
-                    bottomFrac = item.optDouble("bottom", 1.0).toFloat(),
-                    preset = runCatching { CropAspectRatio.valueOf(item.optString("preset")) }.getOrDefault(CropAspectRatio.FREE)
-                ) else null
-                ExtraClipItem(
-                    id = item.optString("id"),
-                    uri = item.getString("uri"),
-                    displayName = item.optString("name", "Clip"),
-                    durationMs = item.optLong("duration", 0L),
-                    sourceStartMs = item.optLong("in", 0L),
-                    sourceEndMs = item.optLong("out", item.optLong("duration", 0L)),
-                    playbackSpeed = item.optDouble("speed", 1.0).toFloat(),
-                    cropRect = crop
-                )
-            }
-        }.getOrDefault(emptyList())
+        val extraInputUris = inputData.getString(KEY_EXTRA_INPUTS).orEmpty().split(';').filter { it.isNotBlank() }
+        val audioSegments = parseAudioSegments(inputData.getString(KEY_AUDIO_SEGMENTS).orEmpty())
+        val extraClips = parseExtraClips(inputData.getString(KEY_EXTRA_CLIPS).orEmpty())
         val originalAudioVolumeRatio = inputData.getFloat(KEY_ORIGINAL_AUDIO_VOLUME, 1f).coerceIn(0f, 2f)
-
-        val indexes = inputData.getString(KEY_STREAMS).orEmpty().split(',')
-            .mapNotNull(String::toIntOrNull).toSet()
+        val indexes = inputData.getString(KEY_STREAMS).orEmpty().split(',').mapNotNull(String::toIntOrNull).toSet()
         require(indexes.isNotEmpty()) { "No streams selected" }
+
         return ExportRequest(
             inputUri = input,
             outputUri = output,
@@ -325,6 +293,7 @@ class ExportWorker(
     private class ExportFailure(message: String) : Exception(message)
 
     companion object {
+        const val KEY_REQUEST_FILE = "request_file_path"
         const val KEY_INPUT = "input_uri"
         const val KEY_OUTPUT = "output_uri"
         const val KEY_START = "start_ms"
@@ -352,7 +321,6 @@ class ExportWorker(
         const val KEY_CROP_PRESET = "crop_preset"
 
         const val KEY_CANVAS_RATIO = "canvas_ratio"
-
         const val KEY_PLAYBACK_SPEED = "playback_speed"
         const val KEY_IS_REVERSED = "is_reversed"
 
@@ -373,6 +341,228 @@ class ExportWorker(
         private const val NOTIFICATION_ID = 4182
         private const val PROGRESS_THROTTLE_MS = 400L
 
+        /** Persists the request JSON to disk so WorkManager Data stays tiny even for huge timelines. */
+        fun writeRequestFile(context: Context, request: ExportRequest, exportDurationMs: Long): File {
+            val dir = File(context.applicationContext.filesDir, "export-requests").apply { mkdirs() }
+            val file = File(dir, "req_${UUID.randomUUID()}.json")
+            file.writeText(serializeRequestJson(request.copy(exportDurationMs = exportDurationMs)))
+            return file
+        }
+
+        fun inputDataFromFile(requestFile: File, exportDurationMs: Long): Data = workDataOf(
+            KEY_REQUEST_FILE to requestFile.absolutePath,
+            KEY_EXPORT_DURATION to exportDurationMs
+        )
+
+        fun serializeRequestJson(request: ExportRequest): String = JSONObject().apply {
+            put("inputUri", request.inputUri)
+            put("outputUri", request.outputUri)
+            put("startMs", request.selection.startMs)
+            put("endMs", request.selection.endMs)
+            put("container", request.outputContainer.name)
+            put("mode", request.mode.name)
+            put("trimMode", request.trimMode.name)
+            put("rotation", request.rotationDegrees)
+            put("resolution", request.resolutionPreset.name)
+            if (request.outputDisplayName != null) put("outputName", request.outputDisplayName)
+            put("exportDurationMs", request.exportDurationMs)
+            put("streams", JSONArray(request.selectedStreamIndexes.sorted()))
+            put("cuts", JSONArray().apply {
+                request.cuts.forEach { put(JSONObject().apply { put("s", it.startMs); put("e", it.endMs) }) }
+            })
+            put("fadeIn", request.fadeInSeconds.toDouble())
+            put("fadeOut", request.fadeOutSeconds.toDouble())
+            put("volumeBoost", request.volumeBoostRatio.toDouble())
+            put("canvasRatio", request.canvasAspectRatio.name)
+            put("speed", request.playbackSpeed.toDouble())
+            put("reversed", request.isReversed)
+            put("originalAudioVolume", request.originalAudioVolumeRatio.toDouble())
+            put("adjustments", JSONObject().apply {
+                put("brightness", request.adjustments.brightness.toDouble())
+                put("contrast", request.adjustments.contrast.toDouble())
+                put("saturation", request.adjustments.saturation.toDouble())
+                put("flipH", request.adjustments.flipHorizontal)
+                put("flipV", request.adjustments.flipVertical)
+            })
+            request.cropRect?.let { crop ->
+                put("crop", JSONObject().apply {
+                    put("left", crop.leftFrac.toDouble())
+                    put("top", crop.topFrac.toDouble())
+                    put("right", crop.rightFrac.toDouble())
+                    put("bottom", crop.bottomFrac.toDouble())
+                    put("preset", crop.preset.name)
+                })
+            }
+            request.externalAudio?.let { ext ->
+                put("externalAudio", JSONObject().apply {
+                    put("uri", ext.uri); put("name", ext.displayName); put("dur", ext.durationMs)
+                    put("start", ext.startMs); put("end", ext.endMs); put("vol", ext.volumeRatio.toDouble())
+                    put("mode", ext.mode.name)
+                })
+            }
+            put("extraInputUris", JSONArray(request.extraInputUris))
+            put("audioSegments", serializeAudioSegments(request.audioSegments))
+            put("extraClips", serializeExtraClips(request.extraClips))
+        }.toString()
+
+        fun parseRequestJson(raw: String): ExportRequest {
+            val obj = JSONObject(raw)
+            val streamsArr = obj.getJSONArray("streams")
+            val streams = (0 until streamsArr.length()).map { streamsArr.getInt(it) }.toSet()
+            val cutsArr = obj.optJSONArray("cuts") ?: JSONArray()
+            val cuts = List(cutsArr.length()) { i ->
+                val c = cutsArr.getJSONObject(i)
+                val s = c.getLong("s").coerceAtLeast(0L)
+                val e = c.getLong("e")
+                if (e > s) TrimSelection(s, e) else null
+            }.filterNotNull()
+            val adjObj = obj.optJSONObject("adjustments")
+            val adjustments = if (adjObj != null) VideoAdjustments(
+                brightness = adjObj.optDouble("brightness", 0.0).toFloat(),
+                contrast = adjObj.optDouble("contrast", 1.0).toFloat(),
+                saturation = adjObj.optDouble("saturation", 1.0).toFloat(),
+                flipHorizontal = adjObj.optBoolean("flipH", false),
+                flipVertical = adjObj.optBoolean("flipV", false)
+            ) else VideoAdjustments()
+            val cropObj = obj.optJSONObject("crop")
+            val crop = if (cropObj != null) CropRect(
+                leftFrac = cropObj.optDouble("left", 0.0).toFloat(),
+                topFrac = cropObj.optDouble("top", 0.0).toFloat(),
+                rightFrac = cropObj.optDouble("right", 1.0).toFloat(),
+                bottomFrac = cropObj.optDouble("bottom", 1.0).toFloat(),
+                preset = runCatching { CropAspectRatio.valueOf(cropObj.optString("preset")) }.getOrDefault(CropAspectRatio.FREE)
+            ) else null
+            val extObj = obj.optJSONObject("externalAudio")
+            val extAudio = if (extObj != null && extObj.optString("uri").isNotBlank()) {
+                ExternalAudioTrack(
+                    uri = extObj.getString("uri"),
+                    displayName = extObj.optString("name", "External Audio"),
+                    durationMs = extObj.optLong("dur", 0L),
+                    startMs = extObj.optLong("start", 0L),
+                    endMs = extObj.optLong("end", 0L),
+                    volumeRatio = extObj.optDouble("vol", 1.0).toFloat(),
+                    mode = runCatching { ExternalAudioMode.valueOf(extObj.optString("mode")) }.getOrDefault(ExternalAudioMode.OVERLAY_MIX)
+                )
+            } else null
+            val extraUrisArr = obj.optJSONArray("extraInputUris") ?: JSONArray()
+            val extraInputUris = List(extraUrisArr.length()) { extraUrisArr.getString(it) }.filter(String::isNotBlank)
+            val audioSegments = parseAudioSegments(obj.optJSONArray("audioSegments")?.toString().orEmpty())
+            val extraClips = parseExtraClips(obj.optJSONArray("extraClips")?.toString().orEmpty())
+
+            return ExportRequest(
+                inputUri = obj.getString("inputUri"),
+                outputUri = obj.getString("outputUri"),
+                selection = TrimSelection(obj.getLong("startMs"), obj.getLong("endMs")),
+                outputContainer = OutputContainer.valueOf(obj.getString("container")),
+                mode = ExportMode.valueOf(obj.getString("mode")),
+                selectedStreamIndexes = streams,
+                trimMode = runCatching { TrimMode.valueOf(obj.optString("trimMode")) }.getOrDefault(TrimMode.KEEP_SELECTION),
+                cuts = cuts,
+                rotationDegrees = obj.optInt("rotation", 0),
+                resolutionPreset = runCatching { ResolutionPreset.valueOf(obj.optString("resolution")) }.getOrDefault(ResolutionPreset.ORIGINAL),
+                outputDisplayName = obj.optString("outputName").takeIf(String::isNotBlank),
+                fadeInSeconds = obj.optDouble("fadeIn", 0.0).toFloat(),
+                fadeOutSeconds = obj.optDouble("fadeOut", 0.0).toFloat(),
+                volumeBoostRatio = obj.optDouble("volumeBoost", 1.0).toFloat(),
+                cropRect = crop,
+                canvasAspectRatio = runCatching { CanvasAspectRatio.valueOf(obj.optString("canvasRatio")) }.getOrDefault(CanvasAspectRatio.ORIGINAL),
+                adjustments = adjustments,
+                playbackSpeed = obj.optDouble("speed", 1.0).toFloat(),
+                isReversed = obj.optBoolean("reversed", false),
+                externalAudio = extAudio,
+                extraInputUris = extraInputUris,
+                exportDurationMs = obj.optLong("exportDurationMs", 0L),
+                audioSegments = audioSegments,
+                extraClips = extraClips,
+                originalAudioVolumeRatio = obj.optDouble("originalAudioVolume", 1.0).toFloat()
+            )
+        }
+
+        private fun serializeAudioSegments(segments: List<AudioTimelineSegment>) = JSONArray().also { array ->
+            segments.forEach { segment ->
+                array.put(JSONObject().apply {
+                    put("id", segment.id)
+                    put("uri", segment.uri)
+                    put("name", segment.displayName)
+                    put("duration", segment.mediaDurationMs)
+                    put("in", segment.sourceStartMs)
+                    put("out", segment.sourceEndMs)
+                    put("at", segment.timelineStartMs)
+                    put("volume", segment.volumeRatio.toDouble())
+                    put("fadeIn", segment.fadeInSeconds.toDouble())
+                    put("fadeOut", segment.fadeOutSeconds.toDouble())
+                    put("mode", segment.mode.name)
+                })
+            }
+        }
+
+        private fun serializeExtraClips(clips: List<ExtraClipItem>) = JSONArray().also { array ->
+            clips.forEach { clip ->
+                array.put(JSONObject().apply {
+                    put("id", clip.id)
+                    put("uri", clip.uri)
+                    put("name", clip.displayName)
+                    put("duration", clip.durationMs)
+                    put("in", clip.sourceStartMs)
+                    put("out", clip.effectiveSourceEndMs)
+                    put("speed", clip.playbackSpeed.toDouble())
+                    put("hasCrop", clip.cropRect != null)
+                    clip.cropRect?.let { crop ->
+                        put("left", crop.leftFrac.toDouble())
+                        put("top", crop.topFrac.toDouble())
+                        put("right", crop.rightFrac.toDouble())
+                        put("bottom", crop.bottomFrac.toDouble())
+                        put("preset", crop.preset.name)
+                    }
+                })
+            }
+        }
+
+        private fun parseAudioSegments(raw: String): List<AudioTimelineSegment> = runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { index ->
+                val item = array.getJSONObject(index)
+                AudioTimelineSegment(
+                    id = item.optString("id"),
+                    uri = item.getString("uri"),
+                    displayName = item.optString("name", "Audio"),
+                    mediaDurationMs = item.optLong("duration", 0L),
+                    sourceStartMs = item.optLong("in", 0L),
+                    sourceEndMs = item.optLong("out", 0L),
+                    timelineStartMs = item.optLong("at", 0L),
+                    volumeRatio = item.optDouble("volume", 1.0).toFloat(),
+                    fadeInSeconds = item.optDouble("fadeIn", 0.0).toFloat(),
+                    fadeOutSeconds = item.optDouble("fadeOut", 0.0).toFloat(),
+                    mode = runCatching { ExternalAudioMode.valueOf(item.optString("mode")) }
+                        .getOrDefault(ExternalAudioMode.OVERLAY_MIX)
+                )
+            }
+        }.getOrDefault(emptyList())
+
+        private fun parseExtraClips(raw: String): List<ExtraClipItem> = runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { index ->
+                val item = array.getJSONObject(index)
+                val crop = if (item.optBoolean("hasCrop")) CropRect(
+                    leftFrac = item.optDouble("left", 0.0).toFloat(),
+                    topFrac = item.optDouble("top", 0.0).toFloat(),
+                    rightFrac = item.optDouble("right", 1.0).toFloat(),
+                    bottomFrac = item.optDouble("bottom", 1.0).toFloat(),
+                    preset = runCatching { CropAspectRatio.valueOf(item.optString("preset")) }.getOrDefault(CropAspectRatio.FREE)
+                ) else null
+                ExtraClipItem(
+                    id = item.optString("id"),
+                    uri = item.getString("uri"),
+                    displayName = item.optString("name", "Clip"),
+                    durationMs = item.optLong("duration", 0L),
+                    sourceStartMs = item.optLong("in", 0L),
+                    sourceEndMs = item.optLong("out", item.optLong("duration", 0L)),
+                    playbackSpeed = item.optDouble("speed", 1.0).toFloat(),
+                    cropRect = crop
+                )
+            }
+        }.getOrDefault(emptyList())
+
         fun inputData(request: ExportRequest, exportDurationMs: Long = request.selection.durationMs) = workDataOf(
             KEY_INPUT to request.inputUri,
             KEY_OUTPUT to request.outputUri,
@@ -390,17 +580,14 @@ class ExportWorker(
             KEY_FADE_IN to request.fadeInSeconds,
             KEY_FADE_OUT to request.fadeOutSeconds,
             KEY_VOLUME_BOOST to request.volumeBoostRatio,
-
             KEY_CROP_LEFT to (request.cropRect?.leftFrac ?: -1f),
             KEY_CROP_TOP to (request.cropRect?.topFrac ?: -1f),
             KEY_CROP_RIGHT to (request.cropRect?.rightFrac ?: -1f),
             KEY_CROP_BOTTOM to (request.cropRect?.bottomFrac ?: -1f),
             KEY_CROP_PRESET to (request.cropRect?.preset?.name ?: ""),
-
             KEY_CANVAS_RATIO to request.canvasAspectRatio.name,
             KEY_PLAYBACK_SPEED to request.playbackSpeed,
             KEY_IS_REVERSED to request.isReversed,
-
             KEY_EXT_AUDIO_URI to (request.externalAudio?.uri ?: ""),
             KEY_EXT_AUDIO_NAME to (request.externalAudio?.displayName ?: ""),
             KEY_EXT_AUDIO_DUR to (request.externalAudio?.durationMs ?: 0L),
@@ -408,44 +595,9 @@ class ExportWorker(
             KEY_EXT_AUDIO_END to (request.externalAudio?.endMs ?: 0L),
             KEY_EXT_AUDIO_VOL to (request.externalAudio?.volumeRatio ?: 1.0f),
             KEY_EXT_AUDIO_MODE to (request.externalAudio?.mode?.name ?: ""),
-
             KEY_EXTRA_INPUTS to request.extraInputUris.joinToString(";"),
-            KEY_AUDIO_SEGMENTS to org.json.JSONArray().also { array ->
-                request.audioSegments.forEach { segment ->
-                    array.put(org.json.JSONObject().apply {
-                        put("id", segment.id)
-                        put("uri", segment.uri)
-                        put("name", segment.displayName)
-                        put("duration", segment.mediaDurationMs)
-                        put("in", segment.sourceStartMs)
-                        put("out", segment.sourceEndMs)
-                        put("at", segment.timelineStartMs)
-                        put("volume", segment.volumeRatio.toDouble())
-                        put("mode", segment.mode.name)
-                    })
-                }
-            }.toString(),
-            KEY_EXTRA_CLIPS to org.json.JSONArray().also { array ->
-                request.extraClips.forEach { clip ->
-                    array.put(org.json.JSONObject().apply {
-                        put("id", clip.id)
-                        put("uri", clip.uri)
-                        put("name", clip.displayName)
-                        put("duration", clip.durationMs)
-                        put("in", clip.sourceStartMs)
-                        put("out", clip.effectiveSourceEndMs)
-                        put("speed", clip.playbackSpeed.toDouble())
-                        put("hasCrop", clip.cropRect != null)
-                        clip.cropRect?.let { crop ->
-                            put("left", crop.leftFrac.toDouble())
-                            put("top", crop.topFrac.toDouble())
-                            put("right", crop.rightFrac.toDouble())
-                            put("bottom", crop.bottomFrac.toDouble())
-                            put("preset", crop.preset.name)
-                        }
-                    })
-                }
-            }.toString(),
+            KEY_AUDIO_SEGMENTS to serializeAudioSegments(request.audioSegments).toString(),
+            KEY_EXTRA_CLIPS to serializeExtraClips(request.extraClips).toString(),
             KEY_ORIGINAL_AUDIO_VOLUME to request.originalAudioVolumeRatio
         )
     }

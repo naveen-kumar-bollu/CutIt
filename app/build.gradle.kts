@@ -44,6 +44,12 @@ android {
     }
 
     signingConfigs {
+        create("debugConfig") {
+            storeFile = file("${rootDir}/debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
         create("release") {
             if (keystorePropertiesFile.exists()) {
                 storeFile = file(keystoreProperties["storeFile"] as String)
@@ -55,6 +61,9 @@ android {
     }
 
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debugConfig")
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
@@ -109,7 +118,8 @@ dependencies {
     implementation(libs.androidx.lifecycle.runtime.ktx)
     implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)
-    implementation("com.google.android.gms:play-services-oss-licenses:17.1.0")
+    // Custom OpenSourceLicensesDialog reads plugin-generated assets directly; keep this commented out.
+    // implementation("com.google.android.gms:play-services-oss-licenses:17.1.0")
     // Avoid duplicate namespaces in the older transitive vector drawable manifests.
     implementation("androidx.vectordrawable:vectordrawable:1.2.0")
     implementation("androidx.vectordrawable:vectordrawable-animated:1.2.0")

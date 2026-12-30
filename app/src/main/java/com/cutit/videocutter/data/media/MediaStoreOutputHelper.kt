@@ -9,7 +9,7 @@ import android.provider.MediaStore
 import com.cutit.videocutter.domain.model.OutputContainer
 
 /**
- * Creates one-tap MediaStore output entries directly in Videos or Music
+ * Creates one-tap MediaStore output entries directly in Videos, Pictures (GIF), or Music
  * on Android 10+ so exports show up immediately in Gallery without requiring a folder picker.
  */
 object MediaStoreOutputHelper {
@@ -22,15 +22,15 @@ object MediaStoreOutputHelper {
         container: OutputContainer
     ): Uri? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
-        val collection = if (container.isAudioOnly) {
-            MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-        } else {
-            MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val collection = when {
+            container.isAudioOnly -> MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            container.isAnimatedImage -> MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            else -> MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
         }
-        val relativePath = if (container.isAudioOnly) {
-            "${Environment.DIRECTORY_MUSIC}/"
-        } else {
-            "${Environment.DIRECTORY_MOVIES}/$VIDEO_SUBDIRECTORY/"
+        val relativePath = when {
+            container.isAudioOnly -> "${Environment.DIRECTORY_MUSIC}/"
+            container.isAnimatedImage -> "${Environment.DIRECTORY_PICTURES}/$VIDEO_SUBDIRECTORY/"
+            else -> "${Environment.DIRECTORY_MOVIES}/$VIDEO_SUBDIRECTORY/"
         }
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
@@ -43,16 +43,15 @@ object MediaStoreOutputHelper {
 
     /** Marks a MediaStore item as ready so Gallery / Photos indexes it immediately. */
     fun markCompleted(context: Context, uri: Uri, container: OutputContainer): Boolean {
-        // SAF destinations do not use MediaStore's pending flag.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q || uri.authority != MediaStore.AUTHORITY) return true
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.IS_PENDING, 0)
         }
         runCatching { context.contentResolver.update(uri, values, null, null) }
-        val expectedDirectory = if (container.isAudioOnly) {
-            Environment.DIRECTORY_MUSIC
-        } else {
-            "${Environment.DIRECTORY_MOVIES}/$VIDEO_SUBDIRECTORY"
+        val expectedDirectory = when {
+            container.isAudioOnly -> Environment.DIRECTORY_MUSIC
+            container.isAnimatedImage -> "${Environment.DIRECTORY_PICTURES}/$VIDEO_SUBDIRECTORY"
+            else -> "${Environment.DIRECTORY_MOVIES}/$VIDEO_SUBDIRECTORY"
         }
         return runCatching {
             context.contentResolver.query(
@@ -69,7 +68,5 @@ object MediaStoreOutputHelper {
         }.getOrDefault(false)
     }
 
-    // Android's video MediaStore allows Movies as its top-level folder. Keep CutIt's
-    // exports in a dedicated Videos subfolder there so MediaStore can save without SAF.
-    private const val VIDEO_SUBDIRECTORY = "Videos"
+    private const val VIDEO_SUBDIRECTORY = "CutIt"
 }

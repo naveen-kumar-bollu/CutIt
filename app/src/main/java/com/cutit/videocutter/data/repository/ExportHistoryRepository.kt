@@ -1,7 +1,6 @@
 package com.cutit.videocutter.data.repository
 
 import android.content.Context
-import android.content.SharedPreferences
 import com.cutit.videocutter.domain.model.ExportMode
 import com.cutit.videocutter.domain.model.OutputContainer
 import com.cutit.videocutter.domain.model.TrimMode
@@ -10,27 +9,28 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
 /**
- * Small, device-local index of exports.
- * Shares one process-wide StateFlow backed by SharedPreferences so ExportWorker and UI
- * stay synchronized without overwriting each other's updates.
+ * Device-local index of exports persisted as a JSON file in filesDir (supports 100 items cleanly).
+ * Shares one process-wide StateFlow so ExportWorker and UI stay synchronized.
  */
 class ExportHistoryRepository(context: Context) {
-    private val preferences: SharedPreferences =
-        context.applicationContext.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val storageFile: File get() = File(appContext.filesDir, HISTORY_FILE_NAME)
 
-    val items: StateFlow<List<ExportHistoryItem>> = sharedFlow(preferences)
+    val items: StateFlow<List<ExportHistoryItem>> = sharedFlow(appContext, storageFile)
 
     fun upsert(item: ExportHistoryItem) = synchronized(WRITE_LOCK) {
-        val current = readItems(preferences)
+        val current = readItems(appContext, storageFile)
         val previous = current.firstOrNull { it.workId == item.workId }
         val normalized = if (previous != null) {
             item.copy(
                 createdAtMs = previous.createdAtMs,
                 displayName = item.displayName ?: previous.displayName,
                 durationMs = if (item.durationMs > 0L) item.durationMs else previous.durationMs,
-                fileSizeBytes = item.fileSizeBytes ?: previous.fileSizeBytes
+                fileSizeBytes = item.fileSizeBytes ?: previous.fileSizeBytes,
+                requestJsonPath = item.requestJsonPath ?: previous.requestJsonPath
             )
         } else {
             item
@@ -42,20 +42,35 @@ class ExportHistoryRepository(context: Context) {
     }
 
     fun remove(workId: String) = synchronized(WRITE_LOCK) {
-        val updated = readItems(preferences).filterNot { it.workId == workId }
+        val current = readItems(appContext, storageFile)
+        current.firstOrNull { it.workId == workId }?.requestJsonPath?.let { path ->
+            runCatching { File(path).delete() }
+        }
+        val updated = current.filterNot { it.workId == workId }
         persist(updated)
     }
 
     fun clearFinished() = synchronized(WRITE_LOCK) {
-        val updated = readItems(preferences).filter { it.isActive }
-        persist(updated)
+        val current = readItems(appContext, storageFile)
+        current.filterNot { it.isActive }.forEach { item ->
+            item.requestJsonPath?.let { path -> runCatching { File(path).delete() } }
+        }
+        persist(current.filter { it.isActive })
     }
 
     private fun persist(updated: List<ExportHistoryItem>) {
         sharedItemsFlow?.value = updated
-        preferences.edit().putString(KEY_ITEMS, JSONArray().apply {
-            updated.forEach { value -> put(value.toJson()) }
-        }.toString()).apply()
+        runCatching {
+            val payload = JSONArray().apply {
+                updated.forEach { value -> put(value.toJson()) }
+            }.toString()
+            val temp = File(storageFile.parentFile, "$HISTORY_FILE_NAME.tmp")
+            temp.writeText(payload)
+            if (!temp.renameTo(storageFile)) {
+                storageFile.writeText(payload)
+                temp.delete()
+            }
+        }
     }
 
     private fun ExportHistoryItem.toJson() = JSONObject().apply {
@@ -72,55 +87,71 @@ class ExportHistoryRepository(context: Context) {
         put("displayName", displayName)
         put("durationMs", durationMs)
         if (fileSizeBytes != null) put("fileSizeBytes", fileSizeBytes)
+        if (requestJsonPath != null) put("requestJsonPath", requestJsonPath)
     }
 
     companion object {
-        private const val PREFERENCES = "export_history"
-        private const val KEY_ITEMS = "items"
-        private const val MAX_ITEMS = 30
+        private const val LEGACY_PREFERENCES = "export_history"
+        private const val LEGACY_KEY_ITEMS = "items"
+        private const val HISTORY_FILE_NAME = "export_history.json"
+        private const val MAX_ITEMS = 100
         private val WRITE_LOCK = Any()
         @Volatile
         private var sharedItemsFlow: MutableStateFlow<List<ExportHistoryItem>>? = null
 
-        private fun sharedFlow(preferences: SharedPreferences): StateFlow<List<ExportHistoryItem>> {
+        private fun sharedFlow(context: Context, file: File): StateFlow<List<ExportHistoryItem>> {
             val existing = sharedItemsFlow
             if (existing != null) return existing.asStateFlow()
             return synchronized(WRITE_LOCK) {
-                val flow = sharedItemsFlow ?: MutableStateFlow(readItems(preferences)).also {
+                val flow = sharedItemsFlow ?: MutableStateFlow(readItems(context, file)).also {
                     sharedItemsFlow = it
                 }
                 flow.asStateFlow()
             }
         }
 
-        private fun readItems(preferences: SharedPreferences): List<ExportHistoryItem> = runCatching {
-            val data = JSONArray(preferences.getString(KEY_ITEMS, "[]"))
-            (0 until data.length()).mapNotNull { index ->
-                val value = data.optJSONObject(index) ?: return@mapNotNull null
-                val container = runCatching { OutputContainer.valueOf(value.getString("container")) }.getOrNull()
-                    ?: return@mapNotNull null
-                val mode = runCatching { ExportMode.valueOf(value.getString("mode")) }.getOrNull()
-                    ?: return@mapNotNull null
-                val trimMode = runCatching {
-                    TrimMode.valueOf(value.optString("trimMode", TrimMode.KEEP_SELECTION.name))
-                }.getOrDefault(TrimMode.KEEP_SELECTION)
-                ExportHistoryItem(
-                    workId = value.getString("workId"),
-                    inputUri = value.getString("inputUri"),
-                    outputUri = value.getString("outputUri"),
-                    container = container,
-                    mode = mode,
-                    trimMode = trimMode,
-                    createdAtMs = value.getLong("createdAtMs"),
-                    status = value.getString("status"),
-                    progress = value.optInt("progress", 0),
-                    message = value.optString("message").takeIf(String::isNotBlank),
-                    displayName = value.optString("displayName").takeIf(String::isNotBlank),
-                    durationMs = value.optLong("durationMs", 0L),
-                    fileSizeBytes = value.optLong("fileSizeBytes", -1L).takeIf { it > 0L }
-                )
-            }.sortedByDescending { it.createdAtMs }.take(MAX_ITEMS)
-        }.getOrDefault(emptyList())
+        private fun readItems(context: Context, file: File): List<ExportHistoryItem> {
+            val raw = when {
+                file.isFile -> runCatching { file.readText() }.getOrNull()
+                else -> {
+                    // One-time migration from legacy SharedPreferences storage
+                    val prefs = context.getSharedPreferences(LEGACY_PREFERENCES, Context.MODE_PRIVATE)
+                    prefs.getString(LEGACY_KEY_ITEMS, null)?.also { legacy ->
+                        runCatching { file.writeText(legacy) }
+                        prefs.edit().remove(LEGACY_KEY_ITEMS).apply()
+                    }
+                }
+            } ?: "[]"
+            return runCatching {
+                val data = JSONArray(raw)
+                (0 until data.length()).mapNotNull { index ->
+                    val value = data.optJSONObject(index) ?: return@mapNotNull null
+                    val container = runCatching { OutputContainer.valueOf(value.getString("container")) }.getOrNull()
+                        ?: return@mapNotNull null
+                    val mode = runCatching { ExportMode.valueOf(value.getString("mode")) }.getOrNull()
+                        ?: return@mapNotNull null
+                    val trimMode = runCatching {
+                        TrimMode.valueOf(value.optString("trimMode", TrimMode.KEEP_SELECTION.name))
+                    }.getOrDefault(TrimMode.KEEP_SELECTION)
+                    ExportHistoryItem(
+                        workId = value.getString("workId"),
+                        inputUri = value.getString("inputUri"),
+                        outputUri = value.getString("outputUri"),
+                        container = container,
+                        mode = mode,
+                        trimMode = trimMode,
+                        createdAtMs = value.getLong("createdAtMs"),
+                        status = value.getString("status"),
+                        progress = value.optInt("progress", 0),
+                        message = value.optString("message").takeIf(String::isNotBlank),
+                        displayName = value.optString("displayName").takeIf(String::isNotBlank),
+                        durationMs = value.optLong("durationMs", 0L),
+                        fileSizeBytes = value.optLong("fileSizeBytes", -1L).takeIf { it > 0L },
+                        requestJsonPath = value.optString("requestJsonPath").takeIf(String::isNotBlank)
+                    )
+                }.sortedByDescending { it.createdAtMs }.take(MAX_ITEMS)
+            }.getOrDefault(emptyList())
+        }
     }
 }
 
@@ -137,7 +168,8 @@ data class ExportHistoryItem(
     val message: String? = null,
     val displayName: String? = null,
     val durationMs: Long = 0L,
-    val fileSizeBytes: Long? = null
+    val fileSizeBytes: Long? = null,
+    val requestJsonPath: String? = null
 ) {
     val isActive: Boolean get() = status == STATUS_QUEUED || status == STATUS_RUNNING
 

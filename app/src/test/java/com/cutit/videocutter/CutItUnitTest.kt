@@ -226,4 +226,83 @@ class CutItUnitTest {
         assertEquals("content://audio/bgm.mp3", inputData.getString(com.cutit.videocutter.processing.ExportWorker.KEY_EXT_AUDIO_URI))
         assertEquals("content://media/extra1.mp4;content://media/extra2.mp4", inputData.getString(com.cutit.videocutter.processing.ExportWorker.KEY_EXTRA_INPUTS))
     }
+
+    @Test
+    fun editorUndoRedoAndSplitAtPlayheadWork() {
+        val vm = EditorViewModel()
+        vm.setDuration(30_000L)
+        vm.setStart(5_000L, recordUndo = true)
+        assertTrue(vm.uiState.value.canUndo)
+        assertFalse(vm.uiState.value.canRedo)
+
+        vm.undo()
+        assertEquals(0L, vm.uiState.value.selection?.startMs)
+        assertTrue(vm.uiState.value.canRedo)
+
+        vm.redo()
+        assertEquals(5_000L, vm.uiState.value.selection?.startMs)
+        assertFalse(vm.uiState.value.canRedo)
+
+        vm.setPlayhead(12_000L)
+        assertTrue(vm.splitAtPlayhead())
+        assertEquals(TrimMode.REMOVE_SELECTION, vm.uiState.value.trimMode)
+        assertEquals(1, vm.uiState.value.cuts.size)
+        assertEquals(12_000L, vm.uiState.value.cuts.first().startMs)
+        assertEquals(14_000L, vm.uiState.value.cuts.first().endMs)
+    }
+
+    @Test
+    fun videoAdjustmentsAndGifCopyCompatibility() {
+        val defaultAdj = com.cutit.videocutter.domain.model.VideoAdjustments()
+        assertTrue(defaultAdj.isDefault)
+        assertFalse(defaultAdj.copy(flipHorizontal = true).isDefault)
+        assertFalse(defaultAdj.copy(brightness = 0.2f).isDefault)
+
+        val h264 = MediaStream(index = 0, type = MediaStreamType.VIDEO, codec = "h264")
+        assertFalse(h264.isCopyCompatibleWith(OutputContainer.GIF))
+        assertTrue(OutputContainer.GIF.isAnimatedImage)
+    }
+
+    @Test
+    fun exportWorkerJsonRoundTripsAdjustmentsAndAudioFades() {
+        val request = com.cutit.videocutter.domain.model.ExportRequest(
+            inputUri = "content://media/video.mp4",
+            outputUri = "content://media/out.mp4",
+            selection = com.cutit.videocutter.domain.model.TrimSelection(1_000L, 12_000L),
+            outputContainer = OutputContainer.MP4,
+            mode = ExportMode.PRECISION,
+            selectedStreamIndexes = setOf(0, 1),
+            adjustments = com.cutit.videocutter.domain.model.VideoAdjustments(
+                brightness = 0.15f,
+                contrast = 1.25f,
+                saturation = 0.8f,
+                flipHorizontal = true,
+                flipVertical = false
+            ),
+            audioSegments = listOf(
+                com.cutit.videocutter.domain.model.AudioTimelineSegment(
+                    id = "seg-1",
+                    uri = "content://audio/song.mp3",
+                    displayName = "Song",
+                    mediaDurationMs = 30_000L,
+                    sourceStartMs = 2_000L,
+                    sourceEndMs = 10_000L,
+                    timelineStartMs = 500L,
+                    volumeRatio = 0.7f,
+                    fadeInSeconds = 1.5f,
+                    fadeOutSeconds = 2.0f
+                )
+            )
+        )
+        val json = com.cutit.videocutter.processing.ExportWorker.serializeRequestJson(request)
+        val parsed = com.cutit.videocutter.processing.ExportWorker.parseRequestJson(json)
+        assertEquals(0.15f, parsed.adjustments.brightness, 0.001f)
+        assertEquals(1.25f, parsed.adjustments.contrast, 0.001f)
+        assertEquals(0.8f, parsed.adjustments.saturation, 0.001f)
+        assertTrue(parsed.adjustments.flipHorizontal)
+        assertFalse(parsed.adjustments.flipVertical)
+        assertEquals(1, parsed.audioSegments.size)
+        assertEquals(1.5f, parsed.audioSegments.first().fadeInSeconds, 0.001f)
+        assertEquals(2.0f, parsed.audioSegments.first().fadeOutSeconds, 0.001f)
+    }
 }

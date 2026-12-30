@@ -17,12 +17,6 @@
         android:roundIcon="@mipmap/cutit_launcher"
         android:supportsRtl="true"
         android:theme="@style/Theme.CutIt">
-        <activity
-            android:name="com.google.android.gms.oss.licenses.OssLicensesMenuActivity"
-            android:theme="@style/Theme.CutIt.Licenses" />
-        <activity
-            android:name="com.google.android.gms.oss.licenses.OssLicensesActivity"
-            android:theme="@style/Theme.CutIt.Licenses" />
         <service
             android:name="androidx.work.impl.foreground.SystemForegroundService"
             android:foregroundServiceType="mediaProcessing"

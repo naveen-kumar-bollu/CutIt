@@ -10,6 +10,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.cutit.videocutter.ui.navigation.AppNavigation
 import com.cutit.videocutter.ui.theme.CutItTheme
 
@@ -20,8 +21,13 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         incomingVideoUri = extractVideoUri(intent)
+        val appSettings = (application as CutItApplication).container.appSettings
         setContent {
-            CutItTheme {
+            val settings by appSettings.state.collectAsStateWithLifecycle()
+            CutItTheme(
+                themeMode = settings.themeMode,
+                dynamicColor = settings.dynamicColor
+            ) {
                 AppNavigation(
                     incomingVideoUri = incomingVideoUri,
                     onIncomingVideoConsumed = { incomingVideoUri = null }

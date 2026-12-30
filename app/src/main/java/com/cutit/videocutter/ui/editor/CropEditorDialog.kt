@@ -51,6 +51,7 @@ import com.cutit.videocutter.domain.model.CropRect
 import com.cutit.videocutter.domain.model.CanvasAspectRatio
 import com.cutit.videocutter.domain.timecode.Timecode
 import com.cutit.videocutter.ui.components.VisualCropOverlay
+import com.cutit.videocutter.ui.theme.CutItMediaBackdrop
 import kotlinx.coroutines.flow.StateFlow
 
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
@@ -105,7 +106,7 @@ fun CropEditorDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(modifier = Modifier.fillMaxSize(), color = Color(0xFF080A0E)) {
+        Surface(modifier = Modifier.fillMaxSize(), color = CutItMediaBackdrop) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -119,7 +120,13 @@ fun CropEditorDialog(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     TextButton(onClick = onDismiss) { Text("Cancel") }
-                    Text("Crop", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Color.White, textAlign = TextAlign.Center)
+                    Text(
+                        "Crop",
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White,
+                        textAlign = TextAlign.Center
+                    )
                     Button(onClick = { onApply(draftCrop.takeUnless { it.isDefault }) }) { Text("Done") }
                 }
 
@@ -129,15 +136,15 @@ fun CropEditorDialog(
                 ) {
                     val displayWidth = minOf(maxWidth, maxHeight * rotatedAspect)
                     val displayHeight = displayWidth / rotatedAspect
-                    val sourceWidth = if (isQuarterTurn) displayHeight else displayWidth
-                    val sourceHeight = if (isQuarterTurn) displayWidth else displayHeight
+                    val viewportSourceWidth = if (isQuarterTurn) displayHeight else displayWidth
+                    val viewportSourceHeight = if (isQuarterTurn) displayWidth else displayHeight
                     Box(
                         modifier = Modifier.width(displayWidth).height(displayHeight),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
                             modifier = Modifier
-                                .requiredSize(sourceWidth, sourceHeight)
+                                .requiredSize(viewportSourceWidth, viewportSourceHeight)
                                 .graphicsLayer { rotationZ = rotationDegrees.toFloat() },
                             contentAlignment = Alignment.Center
                         ) {
@@ -172,7 +179,7 @@ fun CropEditorDialog(
                     "Drag a corner to resize or drag inside to reposition",
                     modifier = Modifier.fillMaxWidth(),
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.65f),
+                    color = Color.White.copy(alpha = 0.72f),
                     textAlign = TextAlign.Center
                 )
 
@@ -216,15 +223,26 @@ fun CropEditorDialog(
                     val cropDimensions = if (sourceWidth > 0 && sourceHeight > 0) {
                         "${(sourceWidth * draftCrop.widthFrac).toInt()} × ${(sourceHeight * draftCrop.heightFrac).toInt()}"
                     } else "${(draftCrop.widthFrac * 100).toInt()}% × ${(draftCrop.heightFrac * 100).toInt()}%"
-                    Text(cropDimensions, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                    Text(
+                        cropDimensions,
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelMedium
+                    )
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(Timecode.formatCompact(playheadMs), color = Color.White.copy(alpha = 0.75f))
+                        Text(
+                            Timecode.formatCompact(playheadMs),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White.copy(alpha = 0.78f)
+                        )
                         FilledTonalButton(
                             onClick = onTogglePlayback,
                             modifier = Modifier.padding(start = 10.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                         ) {
-                            Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = if (isPlaying) "Pause crop preview" else "Play crop preview")
+                            Icon(
+                                if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                contentDescription = if (isPlaying) "Pause crop preview" else "Play crop preview"
+                            )
                         }
                         TextButton(onClick = { draftCrop = CropRect() }) { Text("Reset") }
                     }

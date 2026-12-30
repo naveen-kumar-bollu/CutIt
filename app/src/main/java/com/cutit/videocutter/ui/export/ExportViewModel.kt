@@ -1,5 +1,6 @@
 package com.cutit.videocutter.ui.export
 
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -8,10 +9,16 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import com.cutit.videocutter.data.media.MediaStoreOutputHelper
 import com.cutit.videocutter.data.repository.ExportHistoryItem
 import com.cutit.videocutter.data.repository.ExportHistoryRepository
+import com.cutit.videocutter.domain.model.AudioTimelineSegment
+import com.cutit.videocutter.domain.model.CanvasAspectRatio
+import com.cutit.videocutter.domain.model.CropRect
 import com.cutit.videocutter.domain.model.ExportMode
 import com.cutit.videocutter.domain.model.ExportRequest
+import com.cutit.videocutter.domain.model.ExternalAudioTrack
+import com.cutit.videocutter.domain.model.ExtraClipItem
 import com.cutit.videocutter.domain.model.MediaAnalysis
 import com.cutit.videocutter.domain.model.MediaStream
 import com.cutit.videocutter.domain.model.MediaStreamType
@@ -19,6 +26,7 @@ import com.cutit.videocutter.domain.model.OutputContainer
 import com.cutit.videocutter.domain.model.ResolutionPreset
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
+import com.cutit.videocutter.domain.model.VideoAdjustments
 import com.cutit.videocutter.domain.model.VideoMetadata
 import com.cutit.videocutter.domain.model.isCopyCompatibleWith
 import com.cutit.videocutter.domain.timecode.Timecode
@@ -32,7 +40,16 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.transformWhile
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.File
 import java.util.UUID
+
+enum class ExportPreset(val label: String) {
+    ORIGINAL("Original"),
+    WHATSAPP_480P("WhatsApp 480p"),
+    SOCIAL_720P("Social 720p"),
+    AUDIO_MP3("Audio MP3"),
+    GIF("GIF")
+}
 
 data class ExportUiState(
     val isInspecting: Boolean = false,
@@ -50,7 +67,8 @@ data class ExportUiState(
     val progress: Float = 0f,
     val status: String? = null,
     val error: String? = null,
-    val history: List<ExportHistoryItem> = emptyList()
+    val history: List<ExportHistoryItem> = emptyList(),
+    val lastCompletedItem: ExportHistoryItem? = null
 ) {
     val hasAvailableAudio: Boolean
         get() = analysis?.streams.orEmpty().any { it.type == MediaStreamType.AUDIO }
@@ -62,9 +80,13 @@ data class ExportUiState(
     val isAudioOnlySelected: Boolean
         get() = selectedContainer?.isAudioOnly == true
 
-    /** Re-encoding is strictly opt-in (Precision mode or downscaling to 1080p/720p/480p). */
+    val isGifSelected: Boolean
+        get() = selectedContainer?.isAnimatedImage == true
+
+    /** Re-encoding is strictly opt-in (Precision mode, GIF, or downscaling). */
     val requiresReencode: Boolean
         get() = selectedMode == ExportMode.PRECISION ||
+            isGifSelected ||
             (!isAudioOnlySelected && resolutionPreset != ResolutionPreset.ORIGINAL)
 
     fun compatibleContainers(): List<OutputContainer> {
@@ -79,14 +101,17 @@ data class ExportUiState(
         if (hasVideo) {
             if (reencoding) {
                 if (!hasSubtitleOrOther) {
-                    containers.addAll(listOf(OutputContainer.MP4, OutputContainer.MKV, OutputContainer.MOV))
+                    containers.addAll(listOf(OutputContainer.MP4, OutputContainer.MKV, OutputContainer.MOV, OutputContainer.GIF))
                 }
             } else {
                 containers.addAll(
                     OutputContainer.entries
-                        .filter { !it.isAudioOnly }
+                        .filter { !it.isAudioOnly && !it.isAnimatedImage }
                         .filter { container -> selected.all { it.isCopyCompatibleWith(container) } }
                 )
+                if (!hasSubtitleOrOther && OutputContainer.GIF !in containers) {
+                    containers.add(OutputContainer.GIF)
+                }
             }
         }
         if (hasAudio) {
@@ -110,7 +135,8 @@ data class ExportUiState(
 class ExportViewModel(
     private val engine: VideoEngine,
     private val workManager: WorkManager,
-    private val historyRepository: ExportHistoryRepository
+    private val historyRepository: ExportHistoryRepository,
+    private val appContext: Context? = null
 ) : ViewModel() {
     private val _uiState = MutableStateFlow(ExportUiState(history = historyRepository.items.value))
     val uiState: StateFlow<ExportUiState> = _uiState.asStateFlow()
@@ -158,7 +184,7 @@ class ExportViewModel(
                     ?: if (isSourceAudioOnly) {
                         containers.firstOrNull { it.isAudioOnly } ?: containers.firstOrNull()
                     } else {
-                        containers.firstOrNull { !it.isAudioOnly } ?: containers.firstOrNull()
+                        containers.firstOrNull { !it.isAudioOnly && !it.isAnimatedImage } ?: containers.firstOrNull()
                     }
                 val isAudioChosen = chosen?.isAudioOnly == true || isSourceAudioOnly
                 val finalSelected = if (isAudioChosen) {
@@ -179,7 +205,6 @@ class ExportViewModel(
                             observeWork(restoredId)
                         }
                     }
-                // Probe keyframes asynchronously in the background without delaying UI readiness.
                 keyframeJob = viewModelScope.launch {
                     val keyframes = engine.probeKeyframes(uri)
                     if (sourceUri == uri && keyframes.isNotEmpty()) {
@@ -212,6 +237,43 @@ class ExportViewModel(
         }
     }
 
+    fun applyPreset(preset: ExportPreset) {
+        val current = _uiState.value
+        val allStreams = current.analysis?.streams.orEmpty()
+        when (preset) {
+            ExportPreset.ORIGINAL -> {
+                setResolutionPreset(ResolutionPreset.ORIGINAL)
+                selectMode(ExportMode.FAST_STREAM_COPY)
+                val videoStreams = allStreams.filter { it.type == MediaStreamType.VIDEO || it.type == MediaStreamType.AUDIO }.mapTo(mutableSetOf()) { it.index }
+                _uiState.update { st ->
+                    val compatible = st.copy(selectedStreamIndexes = videoStreams).compatibleContainers()
+                    val preferred = st.analysis?.sourceContainer?.takeIf { it in compatible && !it.isAnimatedImage }
+                        ?: compatible.firstOrNull { !it.isAudioOnly && !it.isAnimatedImage }
+                        ?: compatible.firstOrNull()
+                    st.copy(selectedStreamIndexes = videoStreams, selectedContainer = preferred)
+                }
+            }
+            ExportPreset.WHATSAPP_480P -> {
+                selectMode(ExportMode.PRECISION)
+                setResolutionPreset(ResolutionPreset.P480)
+                if (OutputContainer.MP4 in _uiState.value.compatibleContainers()) selectContainer(OutputContainer.MP4)
+            }
+            ExportPreset.SOCIAL_720P -> {
+                selectMode(ExportMode.PRECISION)
+                setResolutionPreset(ResolutionPreset.P720)
+                if (OutputContainer.MP4 in _uiState.value.compatibleContainers()) selectContainer(OutputContainer.MP4)
+            }
+            ExportPreset.AUDIO_MP3 -> {
+                selectMode(ExportMode.PRECISION)
+                if (OutputContainer.MP3 in _uiState.value.compatibleContainers()) selectContainer(OutputContainer.MP3)
+            }
+            ExportPreset.GIF -> {
+                selectMode(ExportMode.PRECISION)
+                if (OutputContainer.GIF in _uiState.value.compatibleContainers()) selectContainer(OutputContainer.GIF)
+            }
+        }
+    }
+
     fun toggleStream(stream: MediaStream) {
         _uiState.update { current ->
             if (current.requiresReencode && stream.type != MediaStreamType.VIDEO && stream.type != MediaStreamType.AUDIO) {
@@ -226,10 +288,10 @@ class ExportViewModel(
             val compatible = changed.compatibleContainers()
             val selectedContainer = when {
                 isAddingVideo && current.selectedContainer?.isAudioOnly == true ->
-                    compatible.firstOrNull { !it.isAudioOnly }
+                    compatible.firstOrNull { !it.isAudioOnly && !it.isAnimatedImage }
                 changed.selectedContainer in compatible -> changed.selectedContainer
                 selected.any { index -> current.analysis?.streams.orEmpty().any { it.index == index && it.type == MediaStreamType.VIDEO } } ->
-                    compatible.firstOrNull { !it.isAudioOnly } ?: compatible.firstOrNull()
+                    compatible.firstOrNull { !it.isAudioOnly && !it.isAnimatedImage } ?: compatible.firstOrNull()
                 else -> compatible.firstOrNull()
             }
             changed.copy(selectedContainer = selectedContainer)
@@ -266,8 +328,8 @@ class ExportViewModel(
             val resolution = if (mode == ExportMode.FAST_STREAM_COPY) ResolutionPreset.ORIGINAL else current.resolutionPreset
             val changed = current.copy(selectedMode = mode, selectedStreamIndexes = selected, resolutionPreset = resolution)
             val compatible = changed.compatibleContainers()
-            if (changed.selectedContainer in compatible) changed
-            else changed.copy(selectedContainer = compatible.firstOrNull { !it.isAudioOnly } ?: compatible.firstOrNull())
+            if (changed.selectedContainer in compatible && !(mode == ExportMode.FAST_STREAM_COPY && changed.selectedContainer?.isAnimatedImage == true)) changed
+            else changed.copy(selectedContainer = compatible.firstOrNull { !it.isAudioOnly && !it.isAnimatedImage } ?: compatible.firstOrNull())
         }
     }
 
@@ -279,12 +341,15 @@ class ExportViewModel(
                 val selectedAudio = allStreams.filter { it.type == MediaStreamType.AUDIO && it.index in current.selectedStreamIndexes }
                     .map { it.index }.toSet()
                 selectedAudio.ifEmpty { allStreams.filter { it.type == MediaStreamType.AUDIO }.map { it.index }.toSet() }
+            } else if (container.isAnimatedImage) {
+                allStreams.filter { it.type == MediaStreamType.VIDEO }.take(1).map { it.index }.toSet()
             } else {
                 val hasVideo = allStreams.any { it.type == MediaStreamType.VIDEO && it.index in current.selectedStreamIndexes }
                 if (hasVideo) current.selectedStreamIndexes
                 else current.selectedStreamIndexes + allStreams.filter { it.type == MediaStreamType.VIDEO }.take(1).map { it.index }
             }
-            current.copy(selectedContainer = container, selectedStreamIndexes = updatedStreams)
+            val nextMode = if (container.isAnimatedImage) ExportMode.PRECISION else current.selectedMode
+            current.copy(selectedContainer = container, selectedStreamIndexes = updatedStreams, selectedMode = nextMode)
         }
     }
 
@@ -294,7 +359,7 @@ class ExportViewModel(
 
     fun setResolutionPreset(preset: ResolutionPreset) {
         _uiState.update { current ->
-            val mode = if (preset != ResolutionPreset.ORIGINAL) ExportMode.PRECISION else ExportMode.FAST_STREAM_COPY
+            val mode = if (preset != ResolutionPreset.ORIGINAL || current.isGifSelected) ExportMode.PRECISION else ExportMode.FAST_STREAM_COPY
             val selected = if (mode == ExportMode.PRECISION) {
                 current.analysis?.streams.orEmpty()
                     .filter { it.index in current.selectedStreamIndexes && (it.type == MediaStreamType.VIDEO || it.type == MediaStreamType.AUDIO) }
@@ -321,6 +386,7 @@ class ExportViewModel(
             ?.takeIf(String::isNotBlank)
             ?: "CutIt"
         val suffix = when {
+            container.isAnimatedImage -> "clip"
             container.isAudioOnly -> "audio"
             trimMode == TrimMode.REMOVE_SELECTION -> "cutout"
             selection != null -> "${Timecode.formatForFilename(selection.startMs)}-${Timecode.formatForFilename(selection.endMs)}"
@@ -336,30 +402,27 @@ class ExportViewModel(
         if (state.isAudioOnlySelected) {
             return (seconds * 24_000.0).toLong().coerceAtLeast(16_384L)
         }
-        val sourceBps = metadata?.bitrateBitsPerSecond?.takeIf { it > 0L }
-            ?: if (metadata?.fileSizeBytes != null && metadata.durationMs > 0L) {
-                (metadata.fileSizeBytes * 8_000L / metadata.durationMs)
-            } else {
-                null
-            } ?: return null
-
-        val resolutionFactor = when (state.resolutionPreset) {
-            ResolutionPreset.ORIGINAL -> 1.0
-            ResolutionPreset.P1080 -> {
-                val srcH = metadata?.displayHeight ?: 1080
-                if (srcH > 1080) (1080.0 / srcH) * (1080.0 / srcH) else 1.0
-            }
-            ResolutionPreset.P720 -> {
-                val srcH = metadata?.displayHeight ?: 720
-                if (srcH > 720) (720.0 / srcH) * (720.0 / srcH) else 1.0
-            }
-            ResolutionPreset.P480 -> {
-                val srcH = metadata?.displayHeight ?: 480
-                if (srcH > 480) (480.0 / srcH) * (480.0 / srcH) else 1.0
-            }
+        if (state.isGifSelected) {
+            return (seconds * 160_000.0).toLong().coerceAtLeast(32_768L)
+        }
+        val estimatedBps: Double = if (state.requiresReencode && state.resolutionPreset != ResolutionPreset.ORIGINAL) {
+            parseBitrateBps(state.resolutionPreset.targetBitrate).toDouble()
+        } else {
+            (metadata?.bitrateBitsPerSecond?.takeIf { it > 0L }
+                ?: if (metadata?.fileSizeBytes != null && metadata.durationMs > 0L) {
+                    (metadata.fileSizeBytes * 8_000L / metadata.durationMs)
+                } else {
+                    null
+                })?.toDouble() ?: return null
         }
         val muteFactor = if (state.isAudioMuted) 0.92 else 1.0
-        return ((sourceBps / 8.0) * seconds * resolutionFactor * muteFactor).toLong().coerceAtLeast(32_768L)
+        return ((estimatedBps / 8.0) * seconds * muteFactor).toLong().coerceAtLeast(32_768L)
+    }
+
+    private fun parseBitrateBps(spec: String): Long = when {
+        spec.endsWith("M", ignoreCase = true) -> (spec.dropLast(1).toDoubleOrNull() ?: 4.0).times(1_000_000.0).toLong()
+        spec.endsWith("k", ignoreCase = true) -> (spec.dropLast(1).toDoubleOrNull() ?: 1500.0).times(1_000.0).toLong()
+        else -> spec.toLongOrNull() ?: 4_000_000L
     }
 
     fun setFadeInSeconds(seconds: Float) {
@@ -371,7 +434,7 @@ class ExportViewModel(
     }
 
     fun setVolumeBoostRatio(ratio: Float) {
-        _uiState.update { it.copy(volumeBoostRatio = ratio) }
+        _uiState.update { it.copy(volumeBoostRatio = ratio.coerceIn(0f, 2f)) }
     }
 
     fun startExport(
@@ -381,14 +444,15 @@ class ExportViewModel(
         exportDurationMs: Long,
         outputDisplayName: String? = null,
         cuts: List<TrimSelection> = emptyList(),
-        cropRect: com.cutit.videocutter.domain.model.CropRect? = null,
-        canvasAspectRatio: com.cutit.videocutter.domain.model.CanvasAspectRatio = com.cutit.videocutter.domain.model.CanvasAspectRatio.ORIGINAL,
+        cropRect: CropRect? = null,
+        canvasAspectRatio: CanvasAspectRatio = CanvasAspectRatio.ORIGINAL,
+        adjustments: VideoAdjustments = VideoAdjustments(),
         playbackSpeed: Float = 1.0f,
         isReversed: Boolean = false,
-        externalAudio: com.cutit.videocutter.domain.model.ExternalAudioTrack? = null,
+        externalAudio: ExternalAudioTrack? = null,
         extraInputUris: List<String> = emptyList(),
-        audioSegments: List<com.cutit.videocutter.domain.model.AudioTimelineSegment> = emptyList(),
-        extraClips: List<com.cutit.videocutter.domain.model.ExtraClipItem> = emptyList(),
+        audioSegments: List<AudioTimelineSegment> = emptyList(),
+        extraClips: List<ExtraClipItem> = emptyList(),
         originalAudioVolumeRatio: Float = 1f
     ) {
         val current = _uiState.value
@@ -403,9 +467,25 @@ class ExportViewModel(
         }
         if (!hasValidPrimaryStream) return
 
-        val requiresFeatureReencode = extraInputUris.isNotEmpty() || extraClips.any { clip ->
-            clip.sourceStartMs > 0L || clip.effectiveSourceEndMs < clip.durationMs || clip.playbackSpeed != 1f || clip.cropRect?.isDefault == false
-        } || audioSegments.isNotEmpty() || externalAudio != null || cropRect?.isDefault == false || playbackSpeed != 1f || isReversed || cuts.isNotEmpty() || trimMode != TrimMode.KEEP_SELECTION
+        // Multi-segment trims/cuts can use lossless stream copy when no filter/re-encode edits are active.
+        val hasAudioFilter = current.fadeInSeconds > 0f || current.fadeOutSeconds > 0f ||
+            kotlin.math.abs(current.volumeBoostRatio - 1f) > 0.01f
+        val requiresFeatureReencode = container.isAnimatedImage ||
+            extraInputUris.isNotEmpty() ||
+            extraClips.any { clip ->
+                clip.sourceStartMs > 0L || clip.effectiveSourceEndMs < clip.durationMs ||
+                    clip.playbackSpeed != 1f || clip.cropRect?.isDefault == false
+            } ||
+            audioSegments.isNotEmpty() ||
+            externalAudio != null ||
+            cropRect?.isDefault == false ||
+            canvasAspectRatio != CanvasAspectRatio.ORIGINAL ||
+            !adjustments.isDefault ||
+            playbackSpeed != 1f ||
+            isReversed ||
+            hasAudioFilter ||
+            current.resolutionPreset != ResolutionPreset.ORIGINAL
+
         val effectiveMode = if (requiresFeatureReencode) ExportMode.PRECISION else current.selectedMode
         val requestStreamIndexes = if (requiresFeatureReencode) {
             current.selectedStreamIndexes.filter { id ->
@@ -436,6 +516,7 @@ class ExportViewModel(
             volumeBoostRatio = current.volumeBoostRatio,
             cropRect = cropRect,
             canvasAspectRatio = canvasAspectRatio,
+            adjustments = adjustments,
             playbackSpeed = playbackSpeed,
             isReversed = isReversed,
             externalAudio = externalAudio,
@@ -444,8 +525,35 @@ class ExportViewModel(
             extraClips = extraClips,
             originalAudioVolumeRatio = originalAudioVolumeRatio
         )
+
+        enqueueExportRequest(request, exportDurationMs)
+    }
+
+    fun retryExport(context: Context, item: ExportHistoryItem): Boolean {
+        val path = item.requestJsonPath ?: return false
+        val file = File(path)
+        if (!file.isFile) return false
+        val previousRequest = runCatching { ExportWorker.parseRequestJson(file.readText()) }.getOrNull() ?: return false
+        val filename = previousRequest.outputDisplayName ?: item.displayName ?: "CutIt_retry.${previousRequest.outputContainer.extension}"
+        val freshOutput = MediaStoreOutputHelper.createOutputUri(context, filename, previousRequest.outputContainer)
+            ?: return false
+        val updatedRequest = previousRequest.copy(outputUri = freshOutput.toString(), outputDisplayName = filename)
+        val durationMs = item.durationMs.takeIf { it > 0L } ?: updatedRequest.exportDurationMs
+        enqueueExportRequest(updatedRequest, durationMs)
+        return true
+    }
+
+    private fun enqueueExportRequest(request: ExportRequest, exportDurationMs: Long) {
+        val ctx = appContext
+        val requestFile = ctx?.let { ExportWorker.writeRequestFile(it, request, exportDurationMs) }
+        val inputData = if (requestFile != null) {
+            ExportWorker.inputDataFromFile(requestFile, exportDurationMs)
+        } else {
+            ExportWorker.inputData(request, exportDurationMs)
+        }
+
         val work = OneTimeWorkRequestBuilder<ExportWorker>()
-            .setInputData(ExportWorker.inputData(request, exportDurationMs))
+            .setInputData(inputData)
             .addTag(EXPORT_WORK_TAG)
             .build()
         activeWorkId = work.id
@@ -460,8 +568,9 @@ class ExportViewModel(
                 createdAtMs = System.currentTimeMillis(),
                 status = ExportHistoryItem.STATUS_QUEUED,
                 message = "Waiting to start",
-                displayName = outputDisplayName,
-                durationMs = exportDurationMs
+                displayName = request.outputDisplayName,
+                durationMs = exportDurationMs,
+                requestJsonPath = requestFile?.absolutePath
             )
         )
         _uiState.update {
@@ -502,54 +611,63 @@ class ExportViewModel(
                     emit(info)
                     info == null || !info.state.isFinished
                 }.collect { info ->
-                if (info == null) {
-                    historyRepository.items.value.firstOrNull { it.workId == id.toString() }?.let { item ->
-                        if (item.isActive) historyRepository.upsert(
-                            item.copy(
-                                status = ExportHistoryItem.STATUS_FAILED,
-                                message = "Export job is no longer available. Start again."
+                    if (info == null) {
+                        historyRepository.items.value.firstOrNull { it.workId == id.toString() }?.let { item ->
+                            if (item.isActive) historyRepository.upsert(
+                                item.copy(
+                                    status = ExportHistoryItem.STATUS_FAILED,
+                                    message = "Export job is no longer available. Start again."
+                                )
                             )
-                        )
+                        }
+                        return@collect
                     }
-                    return@collect
-                }
-                val percent = info.progress.getInt(ExportWorker.KEY_PROGRESS, _uiState.value.progress.times(100).toInt())
-                if (id == activeWorkId) {
-                    when (info.state) {
-                        WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED, WorkInfo.State.RUNNING -> _uiState.update {
-                            it.copy(
-                                isExporting = true,
-                                progress = percent / 100f,
-                                status = info.progress.getString(ExportWorker.KEY_STATUS) ?: "Export queued…"
-                            )
-                        }
-                        WorkInfo.State.SUCCEEDED -> _uiState.update {
-                            it.copy(isExporting = false, progress = 1f, status = "Export complete", error = null)
-                        }
-                        WorkInfo.State.CANCELLED -> _uiState.update {
-                            it.copy(isExporting = false, status = "Export cancelled")
-                        }
-                        WorkInfo.State.FAILED -> _uiState.update {
-                            it.copy(
-                                isExporting = false,
-                                status = null,
-                                error = info.outputData.getString(ExportWorker.KEY_ERROR) ?: "Export failed"
-                            )
-                        }
-                    }
-                }
-                if (info.state.isFinished) {
-                    historyRepository.items.value.firstOrNull { it.workId == id.toString() }?.let { item ->
-                        if (item.isActive) {
-                            val (status, message, finalProgress) = when (info.state) {
-                                WorkInfo.State.SUCCEEDED -> Triple(ExportHistoryItem.STATUS_COMPLETE, "Export complete", 100)
-                                WorkInfo.State.CANCELLED -> Triple(ExportHistoryItem.STATUS_CANCELLED, "Export cancelled", 0)
-                                else -> Triple(ExportHistoryItem.STATUS_FAILED, info.outputData.getString(ExportWorker.KEY_ERROR) ?: "Export failed", 0)
+                    val percent = info.progress.getInt(ExportWorker.KEY_PROGRESS, _uiState.value.progress.times(100).toInt())
+                    if (id == activeWorkId) {
+                        when (info.state) {
+                            WorkInfo.State.ENQUEUED, WorkInfo.State.BLOCKED, WorkInfo.State.RUNNING -> _uiState.update {
+                                it.copy(
+                                    isExporting = true,
+                                    progress = percent / 100f,
+                                    status = info.progress.getString(ExportWorker.KEY_STATUS) ?: "Export queued…"
+                                )
                             }
-                            historyRepository.upsert(item.copy(status = status, message = message, progress = finalProgress))
+                            WorkInfo.State.SUCCEEDED -> {
+                                val completedItem = historyRepository.items.value.firstOrNull { it.workId == id.toString() }
+                                _uiState.update {
+                                    it.copy(
+                                        isExporting = false,
+                                        progress = 1f,
+                                        status = "Export complete",
+                                        error = null,
+                                        lastCompletedItem = completedItem?.copy(status = ExportHistoryItem.STATUS_COMPLETE)
+                                    )
+                                }
+                            }
+                            WorkInfo.State.CANCELLED -> _uiState.update {
+                                it.copy(isExporting = false, status = "Export cancelled")
+                            }
+                            WorkInfo.State.FAILED -> _uiState.update {
+                                it.copy(
+                                    isExporting = false,
+                                    status = null,
+                                    error = info.outputData.getString(ExportWorker.KEY_ERROR) ?: "Export failed"
+                                )
+                            }
                         }
                     }
-                }
+                    if (info.state.isFinished) {
+                        historyRepository.items.value.firstOrNull { it.workId == id.toString() }?.let { item ->
+                            if (item.isActive) {
+                                val (status, message, finalProgress) = when (info.state) {
+                                    WorkInfo.State.SUCCEEDED -> Triple(ExportHistoryItem.STATUS_COMPLETE, "Export complete", 100)
+                                    WorkInfo.State.CANCELLED -> Triple(ExportHistoryItem.STATUS_CANCELLED, "Export cancelled", 0)
+                                    else -> Triple(ExportHistoryItem.STATUS_FAILED, info.outputData.getString(ExportWorker.KEY_ERROR) ?: "Export failed", 0)
+                                }
+                                historyRepository.upsert(item.copy(status = status, message = message, progress = finalProgress))
+                            }
+                        }
+                    }
                 }
             } finally {
                 if (workObserverJobs[id] === observerJob) workObserverJobs.remove(id)
@@ -581,11 +699,12 @@ private const val EXPORT_WORK_TAG = "cutit_export"
 class ExportViewModelFactory(
     private val engine: VideoEngine,
     private val workManager: WorkManager,
-    private val historyRepository: ExportHistoryRepository
+    private val historyRepository: ExportHistoryRepository,
+    private val appContext: Context? = null
 ) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
         require(modelClass.isAssignableFrom(ExportViewModel::class.java))
-        return ExportViewModel(engine, workManager, historyRepository) as T
+        return ExportViewModel(engine, workManager, historyRepository, appContext) as T
     }
 }
