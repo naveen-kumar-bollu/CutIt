@@ -305,4 +305,30 @@ class CutItUnitTest {
         assertEquals(1.5f, parsed.audioSegments.first().fadeInSeconds, 0.001f)
         assertEquals(2.0f, parsed.audioSegments.first().fadeOutSeconds, 0.001f)
     }
+
+    @Test
+    fun embeddedArtworkStreamDoesNotTurnAudioIntoVideo() {
+        val audio = MediaStream(index = 0, type = MediaStreamType.AUDIO, codec = "mp3")
+        val artwork = MediaStream(index = 1, type = MediaStreamType.VIDEO, codec = "mjpeg", isAttachedPicture = true)
+        assertFalse(artwork.isVideoTrack)
+        assertFalse(audio.isAttachedPicture)
+        assertTrue(OutputContainer.MP3.supportsEmbeddedArtwork)
+        assertTrue(OutputContainer.M4A.supportsEmbeddedArtwork)
+        assertFalse(OutputContainer.WAV.supportsEmbeddedArtwork)
+        assertFalse(OutputContainer.AAC.supportsEmbeddedArtwork)
+        assertTrue(artwork.isCopyCompatibleWith(OutputContainer.MP3))
+        assertTrue(artwork.isCopyCompatibleWith(OutputContainer.M4A))
+
+        val analysis = com.cutit.videocutter.domain.model.MediaAnalysis(
+            durationMs = 120_000L,
+            containerNames = listOf("mp3"),
+            streams = listOf(audio, artwork),
+            sourceContainer = OutputContainer.MP3
+        )
+        val state = ExportUiState(analysis = analysis, selectedStreamIndexes = setOf(0, 1))
+        val containers = state.compatibleContainers()
+        assertTrue(OutputContainer.MP3 in containers)
+        assertFalse(OutputContainer.MP4 in containers)
+        assertFalse(OutputContainer.GIF in containers)
+    }
 }

@@ -16,7 +16,10 @@ enum class OutputContainer(
     WAV("wav", "audio/x-wav", "wav", isAudioOnly = true),
     M4A("m4a", "audio/mp4", "mp4", isAudioOnly = true),
     AAC("aac", "audio/aac", "adts", isAudioOnly = true),
-    OGG("ogg", "audio/ogg", "ogg", isAudioOnly = true)
+    OGG("ogg", "audio/ogg", "ogg", isAudioOnly = true);
+
+    val supportsEmbeddedArtwork: Boolean
+        get() = this == MP3 || this == M4A
 }
 
 enum class ExportMode { FAST_STREAM_COPY, PRECISION }
@@ -43,8 +46,12 @@ data class MediaStream(
     val type: MediaStreamType,
     val codec: String,
     val language: String? = null,
-    val title: String? = null
-)
+    val title: String? = null,
+    val isAttachedPicture: Boolean = false
+) {
+    val isVideoTrack: Boolean
+        get() = type == MediaStreamType.VIDEO && !isAttachedPicture
+}
 
 data class MediaAnalysis(
     val durationMs: Long,
@@ -187,14 +194,16 @@ fun MediaStream.isCopyCompatibleWith(container: OutputContainer): Boolean {
     if (container.isAnimatedImage) return false
     val codecName = codec.lowercase()
     return when (type) {
-        MediaStreamType.VIDEO -> when (container) {
-            OutputContainer.MP4 -> codecName in setOf("h264", "hevc", "av1", "mpeg4", "mjpeg")
-            OutputContainer.MKV -> codecName in setOf(
+        MediaStreamType.VIDEO -> when {
+            isAttachedPicture && container.supportsEmbeddedArtwork ->
+                codecName in setOf("mjpeg", "jpeg", "png")
+            container == OutputContainer.MP4 -> codecName in setOf("h264", "hevc", "av1", "mpeg4", "mjpeg")
+            container == OutputContainer.MKV -> codecName in setOf(
                 "h264", "hevc", "av1", "mpeg4", "mjpeg", "vp8", "vp9", "mpeg1video", "mpeg2video",
                 "vc1", "wmv3", "prores", "dnxhd", "rawvideo", "ffv1", "theora", "h263"
             )
-            OutputContainer.MOV -> codecName in setOf("h264", "hevc", "mpeg4", "mjpeg", "prores", "dnxhd", "rawvideo")
-            OutputContainer.WEBM -> codecName in setOf("vp8", "vp9", "av1")
+            container == OutputContainer.MOV -> codecName in setOf("h264", "hevc", "mpeg4", "mjpeg", "prores", "dnxhd", "rawvideo")
+            container == OutputContainer.WEBM -> codecName in setOf("vp8", "vp9", "av1")
             else -> false
         }
         MediaStreamType.AUDIO -> when (container) {

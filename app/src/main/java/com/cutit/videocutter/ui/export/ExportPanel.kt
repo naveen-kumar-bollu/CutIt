@@ -79,7 +79,7 @@ fun ExportPanel(
     val hasPrimaryStream = if (audioOnly) {
         state.selectedStreamIndexes.any { id -> streams.any { it.index == id && it.type == MediaStreamType.AUDIO } }
     } else {
-        state.selectedStreamIndexes.any { id -> streams.any { it.index == id && it.type == MediaStreamType.VIDEO } }
+        state.selectedStreamIndexes.any { id -> streams.any { it.index == id && it.isVideoTrack } }
     }
     val canExport = !state.isInspecting && !state.isExporting && state.selectedContainer != null && hasPrimaryStream && exportedDurationMs > 0L
     val estimatedBytes = viewModel.estimateOutputBytes(sourceMetadata, exportedDurationMs)
@@ -124,7 +124,7 @@ fun ExportPanel(
                 TextButton(onClick = viewModel::retryInspection) { Text("Retry") }
             }
             state.analysis != null -> {
-                val hasVideo = streams.any { it.type == MediaStreamType.VIDEO }
+                val hasVideo = streams.any { it.isVideoTrack }
                 if (hasVideo) {
                     SettingsLabel("QUICK PRESETS")
                     Row(
@@ -420,11 +420,12 @@ private fun FadeSlider(
 
 @Composable
 private fun StreamRow(stream: MediaStream, checked: Boolean, enabled: Boolean, onToggle: () -> Unit) {
-    val type = when (stream.type) {
-        MediaStreamType.VIDEO -> "Video"
-        MediaStreamType.AUDIO -> "Audio"
-        MediaStreamType.SUBTITLE -> "Subtitle"
-        MediaStreamType.OTHER -> "Other"
+    val type = when {
+        stream.isAttachedPicture -> "Cover Art"
+        stream.type == MediaStreamType.VIDEO -> "Video"
+        stream.type == MediaStreamType.AUDIO -> "Audio"
+        stream.type == MediaStreamType.SUBTITLE -> "Subtitle"
+        else -> "Other"
     }
     val details = buildList {
         stream.title?.takeIf(String::isNotBlank)?.let(::add)

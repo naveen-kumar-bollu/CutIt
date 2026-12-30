@@ -88,6 +88,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -1282,9 +1283,12 @@ fun VideoWorkspace(
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            IconButton(onClick = onExitEditor) {
+            IconButton(
+                onClick = onExitEditor,
+                modifier = Modifier.testTag("editor_back_button")
+            ) {
                 Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
             }
             Text(
@@ -1294,20 +1298,33 @@ fun VideoWorkspace(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            OutlinedButton(
+            IconButton(
                 onClick = onReplaceVideo,
                 enabled = !exportState.isExporting,
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                shape = RoundedCornerShape(18.dp)
+                modifier = Modifier.testTag("editor_replace_button")
             ) {
-                Icon(Icons.Rounded.SwapHoriz, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("Replace", Modifier.padding(start = 4.dp), style = MaterialTheme.typography.labelMedium)
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                ) {
+                    Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Rounded.SwapHoriz,
+                            contentDescription = "Replace media",
+                            tint = if (!exportState.isExporting) MaterialTheme.colorScheme.onSurface
+                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
             Button(
                 onClick = { showExportSheet = true },
                 enabled = !exportState.isExporting && keptSegments.isNotEmpty(),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                shape = RoundedCornerShape(20.dp)
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.padding(start = 4.dp).testTag("editor_export_button")
             ) { Text("Export", style = MaterialTheme.typography.labelLarge) }
         }
 

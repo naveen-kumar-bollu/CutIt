@@ -33,7 +33,8 @@
     <string name="settings_title">Settings</string>
     <string name="settings_editing">Editing</string>
     <string name="settings_export">Export</string>
-    <string name="settings_appearance">Appearance &amp; About</string>
+    <string name="settings_appearance">Appearance</string>
+    <string name="settings_about">About &amp; Legal</string>
     <string name="settings_theme">App theme</string>
     <string name="settings_dynamic_color">Material You colors</string>
     <string name="settings_dynamic_color_desc">Match accent colors to your wallpaper on Android 12+</string>

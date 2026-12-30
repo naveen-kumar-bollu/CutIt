@@ -78,12 +78,16 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
             val language = tags?.optString("language")
                 ?.takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) }
             val title = tags?.optString("title")?.takeIf(String::isNotBlank)
+            val isAttachedPicture = type == MediaStreamType.VIDEO && runCatching {
+                stream.allProperties?.optJSONObject("disposition")?.optInt("attached_pic", 0) == 1
+            }.getOrDefault(false)
             MediaStream(
                 index = index,
                 type = type,
                 codec = stream.codec ?: "unknown",
                 language = language,
-                title = title
+                title = title,
+                isAttachedPicture = isAttachedPicture
             )
         }
         val durationMs = information.duration?.toDoubleOrNull()?.let { (it * 1_000.0).toLong() } ?: 0L
@@ -236,6 +240,10 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
             "video/x-matroska", "application/x-matroska" -> OutputContainer.MKV
             "video/webm" -> OutputContainer.WEBM
             "audio/mp4", "audio/x-m4a" -> OutputContainer.M4A
+            "audio/mpeg", "audio/mp3" -> OutputContainer.MP3
+            "audio/wav", "audio/x-wav", "audio/wave" -> OutputContainer.WAV
+            "audio/ogg", "application/ogg" -> OutputContainer.OGG
+            "audio/aac", "audio/aacp" -> OutputContainer.AAC
             else -> null
         }
         if (fromMime != null) return fromMime
@@ -253,12 +261,20 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
             "mkv", "mk3d", "mks" -> OutputContainer.MKV
             "webm" -> OutputContainer.WEBM
             "m4a" -> OutputContainer.M4A
+            "mp3" -> OutputContainer.MP3
+            "wav" -> OutputContainer.WAV
+            "ogg", "oga", "opus" -> OutputContainer.OGG
+            "aac" -> OutputContainer.AAC
             else -> null
         }
         if (fromExtension != null) return fromExtension
 
         val names = formatNames.map(String::lowercase)
         return when {
+            names.any { "mp3" in it } -> OutputContainer.MP3
+            names.any { "wav" in it } -> OutputContainer.WAV
+            names.any { "ogg" in it } -> OutputContainer.OGG
+            names.any { "adts" in it || it == "aac" } -> OutputContainer.AAC
             names.any { "webm" in it } -> OutputContainer.WEBM
             names.any { "matroska" in it } -> OutputContainer.MKV
             names.any { "quicktime" in it } -> OutputContainer.MOV
@@ -436,9 +452,14 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
             appContext.cacheDir,
             "cutit_export_${UUID.randomUUID()}.${request.outputContainer.extension}"
         )
+        var artworkFile: File? = null
 
         try {
+            if (isAudioOnly && request.outputContainer.supportsEmbeddedArtwork) {
+                artworkFile = extractEmbeddedArtworkFile(Uri.parse(request.inputUri), sourceAnalysis)
+            }
             if (isMultiSegment && !needsReencode) {
+                val sourceTags = if (isAudioOnly) readAudioMetadataTags(Uri.parse(request.inputUri)) else emptyMap()
                 // Lossless stream-copy multi-segment stitch via temp segments + concat demuxer.
                 exportMultiSegmentLossless(
                     request = request,
@@ -447,6 +468,8 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                     isAudioOnly = isAudioOnly,
                     hasAudio = hasAudio,
                     stagedOutput = stagedOutput,
+                    artworkFile = artworkFile,
+                    metadataTags = sourceTags,
                     onProgress = { fraction, processedMs, speed ->
                         trySend(ExportEvent.Progress(fraction, processedMs, speed))
                     }
@@ -478,26 +501,50 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                     "setsar=1,fps=30,format=yuv420p,settb=AVTB"
                 val normalizeAudio = "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
 
+                val useFastSingleCopy = !needsReencode && !isMultiSegment && extraInputs.isEmpty() && audioInputs.isEmpty()
                 val args = buildList {
                     addAll(listOf("-hide_banner", "-nostdin", "-y"))
-                    addAll(listOf("-i", input0))
+                    if (useFastSingleCopy && isAudioOnly && artworkFile != null) {
+                        val singleSeg = keptSegments.first()
+                        val rangeStartMs = singleSeg.startMs
+                        val rangeDurMs = singleSeg.durationMs.coerceAtLeast(1L)
+                        // Apply -ss/-t strictly to input 0 so the separate cover-art input is never trimmed away.
+                        addAll(listOf("-ss", seconds(rangeStartMs), "-t", seconds(rangeDurMs), "-i", input0))
+                    } else {
+                        addAll(listOf("-i", input0))
+                    }
                     extraInputs.forEach { extraIn -> addAll(listOf("-i", extraIn)) }
                     audioInputs.forEach { audioInput -> addAll(listOf("-i", audioInput)) }
+                    val artworkInputIndex = if (isAudioOnly && artworkFile != null) {
+                        val index = 1 + extraInputs.size + audioInputs.size
+                        addAll(listOf("-i", artworkFile.absolutePath))
+                        index
+                    } else {
+                        null
+                    }
                     val firstAudioInputIndex = 1 + extraInputs.size
                     val hasAudioInputs = audioInputs.isNotEmpty()
 
-                    if (!needsReencode && !isMultiSegment && extraInputs.isEmpty() && !hasAudioInputs) {
+                    if (useFastSingleCopy) {
                         val singleSeg = keptSegments.first()
                         val rangeStartMs = singleSeg.startMs
                         val rangeDurMs = singleSeg.durationMs.coerceAtLeast(1L)
 
-                        addAll(listOf("-ss", seconds(rangeStartMs), "-t", seconds(rangeDurMs)))
+                        if (!(isAudioOnly && artworkInputIndex != null)) {
+                            addAll(listOf("-ss", seconds(rangeStartMs), "-t", seconds(rangeDurMs)))
+                        }
                         selectedStreams.sortedBy { it.index }.forEach { stream ->
                             addAll(listOf("-map", "0:${stream.index}"))
                         }
-                        if (isAudioOnly) add("-vn")
+                        if (artworkInputIndex != null) {
+                            addAll(listOf("-c:a", "copy"))
+                            appendArtworkMuxArgs(this, artworkInputIndex, request.outputContainer)
+                        } else {
+                            if (isAudioOnly) add("-vn")
+                            addAll(listOf("-c", "copy"))
+                        }
                         if (!hasAudio) add("-an")
-                        addAll(listOf("-c", "copy", "-avoid_negative_ts", "make_zero"))
+                        addAll(listOf("-avoid_negative_ts", "make_zero"))
                         addAll(listOf("-map_metadata", "0"))
                         val normalizedRotation = request.rotationDegrees.mod(360)
                         if (!isAudioOnly && normalizedRotation != 0) {
@@ -655,6 +702,8 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                         if (hasVideo && !isAudioOnly) {
                             addAll(listOf("-map", finalVLabel))
                             if (!isGif) addAll(videoEncoderArgs(request.outputContainer, request.resolutionPreset))
+                        } else if (isAudioOnly && artworkInputIndex != null) {
+                            appendArtworkMuxArgs(this, artworkInputIndex, request.outputContainer)
                         } else if (isAudioOnly) {
                             add("-vn")
                         }
@@ -710,6 +759,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
             trySend(ExportEvent.Failed(error.message ?: "Export failed"))
         } finally {
             runCatching { stagedOutput.delete() }
+            runCatching { artworkFile?.delete() }
         }
         close()
         awaitClose { }
@@ -722,6 +772,8 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         isAudioOnly: Boolean,
         hasAudio: Boolean,
         stagedOutput: File,
+        artworkFile: File?,
+        metadataTags: Map<String, String>,
         onProgress: (Float, Long, String?) -> Unit
     ) {
         val tempDir = File(appContext.cacheDir, "cutit_concat_${UUID.randomUUID()}").apply { mkdirs() }
@@ -763,8 +815,17 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
             val concatArgs = buildList {
                 addAll(listOf("-hide_banner", "-nostdin", "-y"))
                 addAll(listOf("-f", "concat", "-safe", "0", "-i", listFile.absolutePath))
-                addAll(listOf("-map", "0", "-c", "copy"))
+                if (isAudioOnly && artworkFile != null) {
+                    addAll(listOf("-i", artworkFile.absolutePath))
+                    addAll(listOf("-map", "0:a", "-c:a", "copy"))
+                    appendArtworkMuxArgs(this, 1, request.outputContainer)
+                } else {
+                    addAll(listOf("-map", "0", "-c", "copy"))
+                }
                 addAll(listOf("-map_metadata", "0"))
+                metadataTags.forEach { (key, value) ->
+                    addAll(listOf("-metadata", "$key=$value"))
+                }
                 val normalizedRotation = request.rotationDegrees.mod(360)
                 if (!isAudioOnly && normalizedRotation != 0) {
                     addAll(listOf("-metadata:s:v:0", "rotate=$normalizedRotation"))
@@ -793,6 +854,126 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
             }
         }
         check(source.length() > 0L) { "The exported video is empty" }
+    }
+
+    /** Maps a standalone cover-art image input into MP3/M4A as an attached_pic stream. */
+    private fun appendArtworkMuxArgs(
+        args: MutableList<String>,
+        artworkInputIndex: Int,
+        container: OutputContainer
+    ) {
+        args.addAll(listOf("-map", "$artworkInputIndex:0"))
+        args.addAll(listOf("-c:v", "copy"))
+        args.addAll(listOf("-disposition:v:0", "attached_pic"))
+        if (container == OutputContainer.MP3) {
+            args.addAll(
+                listOf(
+                    "-id3v2_version", "3",
+                    "-metadata:s:v", "title=Album cover",
+                    "-metadata:s:v", "comment=Cover (front)"
+                )
+            )
+        }
+    }
+
+    /** Extracts embedded JPEG/PNG album artwork to a temp cache file, falling back to FFmpeg if needed. */
+    private suspend fun extractEmbeddedArtworkFile(
+        sourceUri: Uri,
+        sourceAnalysis: MediaAnalysis
+    ): File? = withContext(Dispatchers.IO) {
+        val retriever = android.media.MediaMetadataRetriever()
+        val embeddedBytes = try {
+            retriever.setDataSource(appContext, sourceUri)
+            retriever.embeddedPicture
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        }
+        if (embeddedBytes != null && embeddedBytes.isNotEmpty()) {
+            val ext = detectArtworkExtension(embeddedBytes)
+            if (ext != null) {
+                val outFile = File(appContext.cacheDir, "cutit_artwork_${UUID.randomUUID()}.$ext")
+                return@withContext runCatching {
+                    outFile.writeBytes(embeddedBytes)
+                    outFile.takeIf { it.isFile && it.length() > 0L }
+                }.getOrElse {
+                    outFile.delete()
+                    null
+                }
+            }
+        }
+
+        val artStream = sourceAnalysis.streams.firstOrNull { it.isAttachedPicture } ?: return@withContext null
+        val fallbackExt = when (artStream.codec.lowercase(Locale.ROOT)) {
+            "png" -> "png"
+            "mjpeg", "jpeg", "jpg" -> "jpg"
+            else -> return@withContext null
+        }
+        val input = runCatching { inputParameter(sourceUri) }.getOrNull()?.takeIf(String::isNotBlank)
+            ?: return@withContext null
+        val outFile = File(appContext.cacheDir, "cutit_artwork_${UUID.randomUUID()}.$fallbackExt")
+        return@withContext try {
+            runFfmpegCommand(
+                arrayOf(
+                    "-hide_banner", "-nostdin", "-y",
+                    "-i", input,
+                    "-map", "0:${artStream.index}",
+                    "-c:v", "copy",
+                    "-frames:v", "1",
+                    outFile.absolutePath
+                )
+            ) { _, _ -> }
+            if (outFile.isFile && outFile.length() > 0L) outFile else {
+                outFile.delete()
+                null
+            }
+        } catch (_: Exception) {
+            outFile.delete()
+            null
+        }
+    }
+
+    private fun detectArtworkExtension(bytes: ByteArray): String? = when {
+        bytes.size >= 4 &&
+            bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte() -> "png"
+        bytes.size >= 3 &&
+            bytes[0] == 0xFF.toByte() &&
+            bytes[1] == 0xD8.toByte() &&
+            bytes[2] == 0xFF.toByte() -> "jpg"
+        else -> null
+    }
+
+    /** Reads standard audio tags so multi-segment concat exports keep source metadata intact. */
+    private suspend fun readAudioMetadataTags(sourceUri: Uri): Map<String, String> = withContext(Dispatchers.IO) {
+        val retriever = android.media.MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(appContext, sourceUri)
+            val fields = listOf(
+                android.media.MediaMetadataRetriever.METADATA_KEY_TITLE to "title",
+                android.media.MediaMetadataRetriever.METADATA_KEY_ARTIST to "artist",
+                android.media.MediaMetadataRetriever.METADATA_KEY_ALBUM to "album",
+                android.media.MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST to "album_artist",
+                android.media.MediaMetadataRetriever.METADATA_KEY_GENRE to "genre",
+                android.media.MediaMetadataRetriever.METADATA_KEY_YEAR to "date",
+                android.media.MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER to "track",
+                android.media.MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER to "disc",
+                android.media.MediaMetadataRetriever.METADATA_KEY_COMPOSER to "composer"
+            )
+            buildMap {
+                fields.forEach { (key, ffmpegTag) ->
+                    val value = retriever.extractMetadata(key)?.trim()
+                    if (!value.isNullOrEmpty()) put(ffmpegTag, value)
+                }
+            }
+        } catch (_: Exception) {
+            emptyMap()
+        } finally {
+            runCatching { retriever.release() }
+        }
     }
 
     /** Returns the primary clip's display dimensions, rounded down to encoder-safe even values. */

@@ -35,13 +35,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AudioFile
-import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Movie
-import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Speed
@@ -49,26 +45,18 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.NavigationDrawerItem
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -77,6 +65,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -84,7 +73,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.cutit.videocutter.BuildConfig
 import com.cutit.videocutter.CutItApplication
 import com.cutit.videocutter.R
 import com.cutit.videocutter.data.media.MediaStoreOutputHelper
@@ -105,7 +93,6 @@ import com.cutit.videocutter.ui.export.ExportViewModelFactory
 import com.cutit.videocutter.ui.export.RecentExports
 import com.cutit.videocutter.ui.export.openExportedMedia
 import com.cutit.videocutter.ui.export.shareExportedMedia
-import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -125,11 +112,8 @@ fun HomeScreen(
     var pendingUseDirectSave by remember { mutableStateOf(false) }
     var pendingOutputName by remember { mutableStateOf<String?>(null) }
     var hasAskedNotificationPermission by rememberSaveable { mutableStateOf(false) }
-    var showLicensesDialog by rememberSaveable { mutableStateOf(false) }
     var showDiscardDialog by remember { mutableStateOf(false) }
     var initializedVideoUri by rememberSaveable { mutableStateOf<String?>(null) }
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
-    val drawerScope = rememberCoroutineScope()
 
     val editorViewModel: EditorViewModel = viewModel()
     val editorState by editorViewModel.uiState.collectAsStateWithLifecycle()
@@ -164,7 +148,7 @@ fun HomeScreen(
         }
     }
 
-    BackHandler(enabled = videoUri != null && !showLicensesDialog && !showDiscardDialog) {
+    BackHandler(enabled = videoUri != null && !showDiscardDialog) {
         requestExitEditor()
     }
 
@@ -433,110 +417,55 @@ fun HomeScreen(
         }
     }
 
-    val privacyUrl = stringResource(R.string.privacy_policy_url)
-    val noBrowserMessage = stringResource(R.string.error_no_browser)
-
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        drawerContent = {
-            ModalDrawerSheet {
-                Column(Modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(stringResource(R.string.app_name), style = MaterialTheme.typography.headlineSmall)
+    Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .padding(WindowInsets.safeDrawing.asPaddingValues())
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (videoUri == null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Image(
+                        painter = painterResource(R.drawable.cutit_mascot),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(32.dp).clip(RoundedCornerShape(10.dp))
+                    )
                     Text(
-                        stringResource(R.string.tagline),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    HorizontalDivider()
-                    NavigationDrawerItem(
-                        label = { Text(stringResource(R.string.nav_home)) },
-                        icon = { Icon(Icons.Rounded.Home, contentDescription = null) },
-                        selected = true,
-                        onClick = { drawerScope.launch { drawerState.close() } }
-                    )
-                    NavigationDrawerItem(
-                        label = { Text(stringResource(R.string.nav_history)) },
-                        icon = { Icon(Icons.Rounded.History, contentDescription = null) },
-                        selected = false,
-                        onClick = { drawerScope.launch { drawerState.close(); onNavigateToHistory() } }
-                    )
-                    NavigationDrawerItem(
-                        label = { Text(stringResource(R.string.nav_settings)) },
-                        icon = { Icon(Icons.Rounded.Settings, contentDescription = null) },
-                        selected = false,
-                        onClick = { drawerScope.launch { drawerState.close(); onNavigateToSettings() } }
-                    )
-                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                    NavigationDrawerItem(
-                        label = { Text(stringResource(R.string.nav_privacy)) },
-                        icon = { Icon(Icons.Rounded.PrivacyTip, contentDescription = null) },
-                        selected = false,
-                        onClick = {
-                            drawerScope.launch { drawerState.close() }
-                            runCatching {
-                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(privacyUrl)))
-                            }.onFailure {
-                                Toast.makeText(context, noBrowserMessage, Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                    )
-                    NavigationDrawerItem(
-                        label = { Text(stringResource(R.string.nav_licenses)) },
-                        icon = { Icon(Icons.Rounded.Code, contentDescription = null) },
-                        selected = false,
-                        onClick = { drawerScope.launch { drawerState.close(); showLicensesDialog = true } }
+                        stringResource(R.string.app_name),
+                        Modifier.padding(start = 10.dp),
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1
                     )
                     Spacer(Modifier.weight(1f))
-                    Text(
-                        "v${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-    ) {
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(MaterialTheme.colorScheme.background)
-                    .padding(WindowInsets.safeDrawing.asPaddingValues())
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (videoUri == null) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        IconButton(onClick = { drawerScope.launch { drawerState.open() } }) {
-                            Icon(Icons.Rounded.Menu, contentDescription = "Open menu", tint = MaterialTheme.colorScheme.onSurface)
-                        }
-                        Spacer(Modifier.weight(1f))
-                        Image(
-                            painter = painterResource(R.drawable.cutit_mascot),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(30.dp).clip(RoundedCornerShape(9.dp))
+                    IconButton(
+                        onClick = onNavigateToHistory,
+                        modifier = Modifier.testTag("home_history_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.History,
+                            contentDescription = stringResource(R.string.nav_history),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text(
-                            stringResource(R.string.app_name),
-                            Modifier.padding(start = 8.dp),
-                            style = MaterialTheme.typography.titleLarge,
-                            maxLines = 1
+                    }
+                    IconButton(
+                        onClick = onNavigateToSettings,
+                        modifier = Modifier.testTag("home_settings_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.Settings,
+                            contentDescription = stringResource(R.string.nav_settings),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(Modifier.weight(1f))
-                        IconButton(onClick = onNavigateToHistory) {
-                            Icon(
-                                Icons.Rounded.History,
-                                contentDescription = stringResource(R.string.nav_history),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
                     }
                 }
-
-                if (showLicensesDialog) {
-                    OpenSourceLicensesDialog(onDismiss = { showLicensesDialog = false })
-                }
+            }
 
                 Crossfade(
                     targetState = videoUri != null,
@@ -678,7 +607,6 @@ fun HomeScreen(
                             }
                         }
                     }
-                }
             }
         }
     }

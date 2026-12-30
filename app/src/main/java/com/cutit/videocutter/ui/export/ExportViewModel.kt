@@ -92,7 +92,7 @@ data class ExportUiState(
     fun compatibleContainers(): List<OutputContainer> {
         val allStreams = analysis?.streams.orEmpty()
         val selected = allStreams.filter { it.index in selectedStreamIndexes }
-        val hasVideo = selected.any { it.type == MediaStreamType.VIDEO }
+        val hasVideo = selected.any { it.isVideoTrack }
         val hasAudio = selected.any { it.type == MediaStreamType.AUDIO }
         val hasSubtitleOrOther = selected.any { it.type != MediaStreamType.VIDEO && it.type != MediaStreamType.AUDIO }
         val reencoding = selectedMode == ExportMode.PRECISION || resolutionPreset != ResolutionPreset.ORIGINAL
@@ -170,14 +170,14 @@ class ExportViewModel(
         inspectJob = viewModelScope.launch {
             try {
                 val analysis = engine.inspect(uri)
-                val selected = analysis.streams.filter { it.type == MediaStreamType.VIDEO || it.type == MediaStreamType.AUDIO }
+                val selected = analysis.streams.filter { it.isVideoTrack || it.type == MediaStreamType.AUDIO }
                     .mapTo(mutableSetOf()) { it.index }
                 val preliminary = ExportUiState(
                     analysis = analysis,
                     selectedStreamIndexes = selected,
                     selectedMode = defaultMode ?: ExportMode.FAST_STREAM_COPY
                 )
-                val isSourceAudioOnly = analysis.streams.none { it.type == MediaStreamType.VIDEO }
+                val isSourceAudioOnly = analysis.streams.none { it.isVideoTrack }
                 val suggested = analysis.sourceContainer ?: suggestContainer(analysis.containerNames)
                 val containers = preliminary.compatibleContainers()
                 val chosen = suggested?.takeIf { it in containers }
@@ -244,7 +244,7 @@ class ExportViewModel(
             ExportPreset.ORIGINAL -> {
                 setResolutionPreset(ResolutionPreset.ORIGINAL)
                 selectMode(ExportMode.FAST_STREAM_COPY)
-                val videoStreams = allStreams.filter { it.type == MediaStreamType.VIDEO || it.type == MediaStreamType.AUDIO }.mapTo(mutableSetOf()) { it.index }
+                val videoStreams = allStreams.filter { it.isVideoTrack || it.type == MediaStreamType.AUDIO }.mapTo(mutableSetOf()) { it.index }
                 _uiState.update { st ->
                     val compatible = st.copy(selectedStreamIndexes = videoStreams).compatibleContainers()
                     val preferred = st.analysis?.sourceContainer?.takeIf { it in compatible && !it.isAnimatedImage }
@@ -279,7 +279,7 @@ class ExportViewModel(
             if (current.requiresReencode && stream.type != MediaStreamType.VIDEO && stream.type != MediaStreamType.AUDIO) {
                 return@update current
             }
-            val isAddingVideo = stream.type == MediaStreamType.VIDEO &&
+            val isAddingVideo = stream.isVideoTrack &&
                 stream.index !in current.selectedStreamIndexes
             val selected = current.selectedStreamIndexes.toMutableSet().apply {
                 if (stream.index in this) remove(stream.index) else add(stream.index)
@@ -290,7 +290,7 @@ class ExportViewModel(
                 isAddingVideo && current.selectedContainer?.isAudioOnly == true ->
                     compatible.firstOrNull { !it.isAudioOnly && !it.isAnimatedImage }
                 changed.selectedContainer in compatible -> changed.selectedContainer
-                selected.any { index -> current.analysis?.streams.orEmpty().any { it.index == index && it.type == MediaStreamType.VIDEO } } ->
+                selected.any { index -> current.analysis?.streams.orEmpty().any { it.index == index && it.isVideoTrack } } ->
                     compatible.firstOrNull { !it.isAudioOnly && !it.isAnimatedImage } ?: compatible.firstOrNull()
                 else -> compatible.firstOrNull()
             }
@@ -342,11 +342,11 @@ class ExportViewModel(
                     .map { it.index }.toSet()
                 selectedAudio.ifEmpty { allStreams.filter { it.type == MediaStreamType.AUDIO }.map { it.index }.toSet() }
             } else if (container.isAnimatedImage) {
-                allStreams.filter { it.type == MediaStreamType.VIDEO }.take(1).map { it.index }.toSet()
+                allStreams.filter { it.isVideoTrack }.take(1).map { it.index }.toSet()
             } else {
-                val hasVideo = allStreams.any { it.type == MediaStreamType.VIDEO && it.index in current.selectedStreamIndexes }
+                val hasVideo = allStreams.any { it.isVideoTrack && it.index in current.selectedStreamIndexes }
                 if (hasVideo) current.selectedStreamIndexes
-                else current.selectedStreamIndexes + allStreams.filter { it.type == MediaStreamType.VIDEO }.take(1).map { it.index }
+                else current.selectedStreamIndexes + allStreams.filter { it.isVideoTrack }.take(1).map { it.index }
             }
             val nextMode = if (container.isAnimatedImage) ExportMode.PRECISION else current.selectedMode
             current.copy(selectedContainer = container, selectedStreamIndexes = updatedStreams, selectedMode = nextMode)
@@ -463,7 +463,7 @@ class ExportViewModel(
         val hasValidPrimaryStream = if (container.isAudioOnly) {
             current.selectedStreamIndexes.any { idx -> streams.any { it.index == idx && it.type == MediaStreamType.AUDIO } }
         } else {
-            current.selectedStreamIndexes.any { idx -> streams.any { it.index == idx && it.type == MediaStreamType.VIDEO } }
+            current.selectedStreamIndexes.any { idx -> streams.any { it.index == idx && it.isVideoTrack } }
         }
         if (!hasValidPrimaryStream) return
 
