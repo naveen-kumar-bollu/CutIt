@@ -33,7 +33,6 @@ fun VisualCropOverlay(
     val currentCropRect by rememberUpdatedState(cropRect)
     val currentOnCropChange by rememberUpdatedState(onCropChange)
     val handleHitRadiusPx = with(LocalDensity.current) { 32.dp.toPx() }
-    val handleRadiusPx = with(LocalDensity.current) { 9.dp.toPx() }
     val cornerStrokePx = with(LocalDensity.current) { 2.dp.toPx() }
 
     Canvas(
@@ -190,9 +189,20 @@ fun VisualCropOverlay(
         drawLine(grid, Offset(left, top + thirdH), Offset(right, top + thirdH), 1.dp.toPx())
         drawLine(grid, Offset(left, top + 2f * thirdH), Offset(right, top + 2f * thirdH), 1.dp.toPx())
 
-        listOf(Offset(left, top), Offset(right, top), Offset(left, bottom), Offset(right, bottom)).forEach { handle ->
-            drawCircle(Color.Black.copy(alpha = 0.8f), handleRadiusPx + cornerStrokePx, handle)
-            drawCircle(Color.White, handleRadiusPx, handle)
+        val cornerLength = 16.dp.toPx()
+        val bracketLines = listOf(
+            Offset(left, top) to Offset(left + cornerLength, top),
+            Offset(left, top) to Offset(left, top + cornerLength),
+            Offset(right, top) to Offset(right - cornerLength, top),
+            Offset(right, top) to Offset(right, top + cornerLength),
+            Offset(left, bottom) to Offset(left + cornerLength, bottom),
+            Offset(left, bottom) to Offset(left, bottom - cornerLength),
+            Offset(right, bottom) to Offset(right - cornerLength, bottom),
+            Offset(right, bottom) to Offset(right, bottom - cornerLength)
+        )
+        bracketLines.forEach { (start, end) ->
+            drawLine(Color.Black.copy(alpha = 0.85f), start, end, 6.dp.toPx(), cap = StrokeCap.Square)
+            drawLine(Color.White, start, end, 3.dp.toPx(), cap = StrokeCap.Square)
         }
         if (cropRect.preset.ratio == null) {
             val edgeLength = 22.dp.toPx()

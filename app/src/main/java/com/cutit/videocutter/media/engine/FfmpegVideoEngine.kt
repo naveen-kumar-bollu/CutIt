@@ -13,6 +13,7 @@ import com.cutit.videocutter.domain.model.CropRect
 import com.cutit.videocutter.domain.model.ExportEvent
 import com.cutit.videocutter.domain.model.ExportMode
 import com.cutit.videocutter.domain.model.ExportRequest
+import com.cutit.videocutter.domain.model.AudioTimelineSegment
 import com.cutit.videocutter.domain.model.ExternalAudioMode
 import com.cutit.videocutter.domain.model.ExternalAudioTrack
 import com.cutit.videocutter.domain.model.MediaAnalysis
@@ -284,7 +285,9 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         require(extraAnalyses.isEmpty() || sourceDurationMs > 0L) {
             "Could not determine the duration of the primary video for merging"
         }
-        val sourceDurationsMs = listOf(sourceDurationMs) + extraAnalyses.map { it.durationMs }
+        val sourceDurationsMs = listOf(sourceDurationMs) + extraAnalyses.mapIndexed { index, analysis ->
+            request.extraClips.getOrNull(index)?.editedDurationMs?.takeIf { it > 0L } ?: analysis.durationMs
+        }
         val projectDurationMs = sourceDurationsMs.sum().takeIf { it > 0L } ?: sourceDurationMs
         if (projectDurationMs > 0L) {
             require(request.selection.endMs <= projectDurationMs + DURATION_TOLERANCE_MS) {
@@ -342,11 +345,24 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                 val overlapStartMs = maxOf(kept.startMs, clipTimelineStartMs)
                 val overlapEndMs = minOf(kept.endMs, clipTimelineEndMs)
                 if (overlapEndMs <= overlapStartMs) null
-                else EngineClipSegment(
-                    inputIndex = index,
-                    startMs = overlapStartMs - clipTimelineStartMs,
-                    endMs = overlapEndMs - clipTimelineStartMs
-                )
+                else {
+                    val clip = request.extraClips.getOrNull(index - 1)
+                    val speed = clip?.playbackSpeed?.coerceIn(0.25f, 4f) ?: 1f
+                    val localStartMs = overlapStartMs - clipTimelineStartMs
+                    val localEndMs = overlapEndMs - clipTimelineStartMs
+                    val sourceStartMs = if (clip == null) localStartMs else
+                        clip.sourceStartMs + (localStartMs * speed).toLong()
+                    val sourceEndMs = if (clip == null) localEndMs else
+                        minOf(clip.effectiveSourceEndMs, clip.sourceStartMs + (localEndMs * speed).toLong())
+                    EngineClipSegment(
+                        inputIndex = index,
+                        startMs = sourceStartMs,
+                        endMs = sourceEndMs,
+                        playbackSpeed = speed,
+                        cropRect = clip?.cropRect,
+                        outputDurationMs = (localEndMs - localStartMs).coerceAtLeast(0L)
+                    )
+                }
             }
         }
 
@@ -363,7 +379,20 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         val hasCanvasBlur = request.canvasAspectRatio != CanvasAspectRatio.ORIGINAL
         val hasSpeed = request.playbackSpeed != 1.0f && request.playbackSpeed > 0f
         val hasReverse = request.isReversed
-        val hasExternalAudio = request.externalAudio != null && request.externalAudio.uri.isNotBlank()
+        val audioTracks = request.audioSegments.filter { it.uri.isNotBlank() }.ifEmpty {
+            request.externalAudio?.takeIf { it.uri.isNotBlank() }?.let { track ->
+                listOf(AudioTimelineSegment(
+                    uri = track.uri,
+                    displayName = track.displayName,
+                    mediaDurationMs = track.durationMs,
+                    sourceStartMs = track.startMs,
+                    sourceEndMs = track.endMs.takeIf { it > track.startMs } ?: track.durationMs,
+                    volumeRatio = track.volumeRatio,
+                    mode = track.mode
+                ))
+            }.orEmpty()
+        }
+        val hasExternalAudio = audioTracks.isNotEmpty()
         val hasExtraInputs = request.extraInputUris.isNotEmpty()
 
         val hasAudioFilters = request.fadeInSeconds > 0f || request.fadeOutSeconds > 0f || request.volumeBoostRatio != 1.0f
@@ -378,15 +407,14 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                 hasReverse ||
                 hasExtraInputs
             )
-        val needsAudioEncode = hasAnyAudio && (
+        val needsAudioEncode = hasExternalAudio || (hasAnyAudio && (
             request.mode == ExportMode.PRECISION ||
                 !isAudioCopyCompatible ||
                 hasAudioFilters ||
                 hasSpeed ||
                 hasReverse ||
-                hasExternalAudio ||
                 hasExtraInputs
-            )
+            ))
         val needsReencode = needsVideoEncode || needsAudioEncode
 
         if (needsReencode) {
@@ -428,8 +456,9 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                         ?: error("Could not access one of the added merge clips")
                 }
 
-                val extAudioInput = request.externalAudio?.uri?.let { uriStr ->
-                    inputParameter(Uri.parse(uriStr)).takeIf(String::isNotBlank)
+                val audioInputs = audioTracks.map { track ->
+                    inputParameter(Uri.parse(track.uri)).takeIf(String::isNotBlank)
+                        ?: error("Could not access audio track: ${track.displayName}")
                 }
                 // The worker's exportDurationMs is already the resulting playback duration
                 // after speed changes. Use it directly so external music cannot extend the
@@ -448,12 +477,11 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                     addAll(listOf("-hide_banner", "-nostdin", "-y"))
                     addAll(listOf("-i", input0))
                     extraInputs.forEach { extraIn -> addAll(listOf("-i", extraIn)) }
-                    if (extAudioInput != null) {
-                        addAll(listOf("-i", extAudioInput))
-                    }
-                    val extAudioInputIndex = 1 + extraInputs.size
+                    audioInputs.forEach { audioInput -> addAll(listOf("-i", audioInput)) }
+                    val firstAudioInputIndex = 1 + extraInputs.size
+                    val hasAudioInputs = audioInputs.isNotEmpty()
 
-                    if (!needsReencode && !isMultiSegment && extraInputs.isEmpty() && extAudioInput == null) {
+                    if (!needsReencode && !isMultiSegment && extraInputs.isEmpty() && !hasAudioInputs) {
                         val singleSeg = keptSegments.first()
                         val rangeStartMs = singleSeg.startMs
                         val rangeDurMs = singleSeg.durationMs.coerceAtLeast(1L)
@@ -482,12 +510,16 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                             isReversed = request.isReversed,
                             canvasAspectRatio = request.canvasAspectRatio
                         )
-                        val aFilterOps = buildAudioFilterChain(request, request.exportDurationMs)
+                        val aFilterOps = buildList {
+                            buildAudioFilterChain(request, request.exportDurationMs).takeIf(String::isNotBlank)?.let(::add)
+                            if (request.originalAudioVolumeRatio != 1f) {
+                                add("volume=${request.originalAudioVolumeRatio.coerceIn(0f, 2f)}")
+                            }
+                        }.joinToString(",")
 
                         var finalVLabel = "[v0_0]"
                         var finalALabel = "[a0_0]"
-                        val replaceOriginalAudio = extAudioInput != null &&
-                            request.externalAudio?.mode == ExternalAudioMode.REPLACE_ORIGINAL
+                        val replaceOriginalAudio = audioTracks.any { it.mode == ExternalAudioMode.REPLACE_ORIGINAL }
                         val hasOrigAudio = !replaceOriginalAudio && hasAnyAudio
                         val hasMainVideo = videoStream != null && !isAudioOnly
 
@@ -501,7 +533,9 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                                     } else {
                                         "[${seg.inputIndex}:v:0]"
                                     }
-                                    append("${videoInput}trim=start=$startSec:end=$endSec,setpts=PTS-STARTPTS,$normalizeVideo[v0_$i];")
+                                    val clipCrop = buildCropFilter(seg.cropRect)?.let { "$it," }.orEmpty()
+                                    val speedSetpts = if (seg.playbackSpeed == 1f) "" else "setpts=PTS/${seg.playbackSpeed},"
+                                    append("${videoInput}trim=start=$startSec:end=$endSec,setpts=PTS-STARTPTS,${speedSetpts}${clipCrop}${normalizeVideo}[v0_$i];")
                                 }
                                 if (hasOrigAudio) {
                                     val inputHasAudio = if (seg.inputIndex == 0) {
@@ -515,9 +549,10 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                                         } else {
                                             "[${seg.inputIndex}:a:0]"
                                         }
-                                        append("${audioInput}atrim=start=$startSec:end=$endSec,$normalizeAudio,asetpts=PTS-STARTPTS[a0_$i];")
+                                        val clipAtempo = buildAtempoFilter(seg.playbackSpeed)?.let { "$it," }.orEmpty()
+                                        append("${audioInput}atrim=start=$startSec:end=$endSec,$normalizeAudio,$clipAtempo,asetpts=PTS-STARTPTS[a0_$i];")
                                     } else {
-                                        append("anullsrc=r=48000:cl=stereo,atrim=duration=${seconds(seg.durationMs)},asetpts=PTS-STARTPTS[a0_$i];")
+                                        append("anullsrc=r=48000:cl=stereo,atrim=duration=${seconds(seg.outputDurationMs)},asetpts=PTS-STARTPTS[a0_$i];")
                                     }
                                 }
                             }
@@ -561,21 +596,34 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                                 }
                             }
 
-                            if (extAudioInput != null) {
-                                val ext = request.externalAudio!!
-                                val startSec = seconds(ext.startMs)
-                                val audioMaxDurMs = (ext.endMs.takeIf { it > ext.startMs } ?: ext.durationMs) - ext.startMs
-                                val trimDurMs = minOf(audioMaxDurMs, targetProgressDurationMs)
-                                val trimPart = "atrim=start=$startSec:duration=${seconds(trimDurMs)},asetpts=PTS-STARTPTS,"
-                                val reversePart = if (request.isReversed) "areverse,asetpts=PTS-STARTPTS," else ""
-                                val volPart = "volume=${ext.volumeRatio}"
-                                append("[$extAudioInputIndex:a]${trimPart}${reversePart}${volPart}[aext_vol];")
-
-                                if (ext.mode == ExternalAudioMode.REPLACE_ORIGINAL || !hasOrigAudio) {
-                                    finalALabel = "[aext_vol]"
+                            if (hasAudioInputs) {
+                                val segmentLabels = audioTracks.mapIndexedNotNull { index, track ->
+                                    val sourceDuration = (track.sourceEndMs - track.sourceStartMs).coerceAtLeast(0L)
+                                    val remaining = targetProgressDurationMs - track.timelineStartMs
+                                    val duration = minOf(sourceDuration, remaining)
+                                    if (duration <= 0L) return@mapIndexedNotNull null
+                                    val label = "[aext_$index]"
+                                    val delay = track.timelineStartMs.coerceAtLeast(0L)
+                                    append("[${firstAudioInputIndex + index}:a]atrim=start=${seconds(track.sourceStartMs)}:duration=${seconds(duration)},")
+                                    append("asetpts=PTS-STARTPTS,adelay=${delay}:all=1,volume=${track.volumeRatio.coerceIn(0f, 2f)}$label;")
+                                    label
+                                }
+                                val mixInputs = buildList {
+                                    if (hasOrigAudio && !replaceOriginalAudio) add(finalALabel)
+                                    addAll(segmentLabels)
+                                }
+                                if (mixInputs.isNotEmpty()) {
+                                    if (mixInputs.size == 1) {
+                                        append("${mixInputs.single()}apad,atrim=duration=${seconds(targetProgressDurationMs)}[asingle];")
+                                        finalALabel = "[asingle]"
+                                    } else {
+                                        mixInputs.forEach(::append)
+                                        append("amix=inputs=${mixInputs.size}:duration=longest:dropout_transition=2,apad,atrim=duration=${seconds(targetProgressDurationMs)}[amixout];")
+                                        finalALabel = "[amixout]"
+                                    }
                                 } else {
-                                    append("${finalALabel}[aext_vol]amix=inputs=2:duration=first:dropout_transition=2[aout]")
-                                    finalALabel = "[aout]"
+                                    append("anullsrc=r=48000:cl=stereo,atrim=duration=${seconds(targetProgressDurationMs)},asetpts=PTS-STARTPTS[asilence];")
+                                    finalALabel = "[asilence]"
                                 }
                             }
                         }
@@ -589,7 +637,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                             add("-vn")
                         }
 
-                        if (hasAnyAudio || extAudioInput != null) {
+                        if (hasAnyAudio || hasAudioInputs) {
                             addAll(listOf("-map", finalALabel))
                             addAll(audioEncoderArgs(request.outputContainer))
                         } else {
@@ -910,9 +958,12 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
     private data class EngineClipSegment(
         val inputIndex: Int,
         val startMs: Long,
-        val endMs: Long
+        val endMs: Long,
+        val playbackSpeed: Float = 1f,
+        val cropRect: CropRect? = null,
+        val outputDurationMs: Long = (endMs - startMs).coerceAtLeast(0L)
     ) {
-        val durationMs: Long get() = (endMs - startMs).coerceAtLeast(0L)
+        val durationMs: Long get() = outputDurationMs
     }
 
     companion object {

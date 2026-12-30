@@ -20,6 +20,11 @@ import com.cutit.videocutter.data.repository.ExportHistoryRepository
 import com.cutit.videocutter.domain.model.ExportEvent
 import com.cutit.videocutter.domain.model.ExportMode
 import com.cutit.videocutter.domain.model.ExportRequest
+import com.cutit.videocutter.domain.model.AudioTimelineSegment
+import com.cutit.videocutter.domain.model.ExternalAudioMode
+import com.cutit.videocutter.domain.model.ExtraClipItem
+import com.cutit.videocutter.domain.model.CropRect
+import com.cutit.videocutter.domain.model.CropAspectRatio
 import com.cutit.videocutter.domain.model.OutputContainer
 import com.cutit.videocutter.domain.model.ResolutionPreset
 import com.cutit.videocutter.domain.model.TrimMode
@@ -187,6 +192,48 @@ class ExportWorker(
 
         val extraInputsRaw = inputData.getString(KEY_EXTRA_INPUTS)
         val extraInputUris = extraInputsRaw.orEmpty().split(';').filter { it.isNotBlank() }
+        val audioSegments = runCatching {
+            val array = org.json.JSONArray(inputData.getString(KEY_AUDIO_SEGMENTS).orEmpty())
+            List(array.length()) { index ->
+                val item = array.getJSONObject(index)
+                AudioTimelineSegment(
+                    id = item.optString("id"),
+                    uri = item.getString("uri"),
+                    displayName = item.optString("name", "Audio"),
+                    mediaDurationMs = item.optLong("duration", 0L),
+                    sourceStartMs = item.optLong("in", 0L),
+                    sourceEndMs = item.optLong("out", 0L),
+                    timelineStartMs = item.optLong("at", 0L),
+                    volumeRatio = item.optDouble("volume", 1.0).toFloat(),
+                    mode = runCatching { ExternalAudioMode.valueOf(item.optString("mode")) }
+                        .getOrDefault(ExternalAudioMode.OVERLAY_MIX)
+                )
+            }
+        }.getOrDefault(emptyList())
+        val extraClips = runCatching {
+            val array = org.json.JSONArray(inputData.getString(KEY_EXTRA_CLIPS).orEmpty())
+            List(array.length()) { index ->
+                val item = array.getJSONObject(index)
+                val crop = if (item.optBoolean("hasCrop")) CropRect(
+                    leftFrac = item.optDouble("left", 0.0).toFloat(),
+                    topFrac = item.optDouble("top", 0.0).toFloat(),
+                    rightFrac = item.optDouble("right", 1.0).toFloat(),
+                    bottomFrac = item.optDouble("bottom", 1.0).toFloat(),
+                    preset = runCatching { CropAspectRatio.valueOf(item.optString("preset")) }.getOrDefault(CropAspectRatio.FREE)
+                ) else null
+                ExtraClipItem(
+                    id = item.optString("id"),
+                    uri = item.getString("uri"),
+                    displayName = item.optString("name", "Clip"),
+                    durationMs = item.optLong("duration", 0L),
+                    sourceStartMs = item.optLong("in", 0L),
+                    sourceEndMs = item.optLong("out", item.optLong("duration", 0L)),
+                    playbackSpeed = item.optDouble("speed", 1.0).toFloat(),
+                    cropRect = crop
+                )
+            }
+        }.getOrDefault(emptyList())
+        val originalAudioVolumeRatio = inputData.getFloat(KEY_ORIGINAL_AUDIO_VOLUME, 1f).coerceIn(0f, 2f)
 
         val indexes = inputData.getString(KEY_STREAMS).orEmpty().split(',')
             .mapNotNull(String::toIntOrNull).toSet()
@@ -211,7 +258,10 @@ class ExportWorker(
             playbackSpeed = speed,
             isReversed = isReversed,
             externalAudio = externalAudio,
-            extraInputUris = extraInputUris
+            extraInputUris = extraInputUris,
+            audioSegments = audioSegments,
+            extraClips = extraClips,
+            originalAudioVolumeRatio = originalAudioVolumeRatio
         )
     }
 
@@ -315,6 +365,9 @@ class ExportWorker(
         const val KEY_EXT_AUDIO_MODE = "ext_audio_mode"
 
         const val KEY_EXTRA_INPUTS = "extra_inputs"
+        const val KEY_AUDIO_SEGMENTS = "audio_segments"
+        const val KEY_EXTRA_CLIPS = "extra_clips"
+        const val KEY_ORIGINAL_AUDIO_VOLUME = "original_audio_volume"
 
         const val CHANNEL_ID = "cutit_exports"
         private const val NOTIFICATION_ID = 4182
@@ -356,7 +409,44 @@ class ExportWorker(
             KEY_EXT_AUDIO_VOL to (request.externalAudio?.volumeRatio ?: 1.0f),
             KEY_EXT_AUDIO_MODE to (request.externalAudio?.mode?.name ?: ""),
 
-            KEY_EXTRA_INPUTS to request.extraInputUris.joinToString(";")
+            KEY_EXTRA_INPUTS to request.extraInputUris.joinToString(";"),
+            KEY_AUDIO_SEGMENTS to org.json.JSONArray().also { array ->
+                request.audioSegments.forEach { segment ->
+                    array.put(org.json.JSONObject().apply {
+                        put("id", segment.id)
+                        put("uri", segment.uri)
+                        put("name", segment.displayName)
+                        put("duration", segment.mediaDurationMs)
+                        put("in", segment.sourceStartMs)
+                        put("out", segment.sourceEndMs)
+                        put("at", segment.timelineStartMs)
+                        put("volume", segment.volumeRatio.toDouble())
+                        put("mode", segment.mode.name)
+                    })
+                }
+            }.toString(),
+            KEY_EXTRA_CLIPS to org.json.JSONArray().also { array ->
+                request.extraClips.forEach { clip ->
+                    array.put(org.json.JSONObject().apply {
+                        put("id", clip.id)
+                        put("uri", clip.uri)
+                        put("name", clip.displayName)
+                        put("duration", clip.durationMs)
+                        put("in", clip.sourceStartMs)
+                        put("out", clip.effectiveSourceEndMs)
+                        put("speed", clip.playbackSpeed.toDouble())
+                        put("hasCrop", clip.cropRect != null)
+                        clip.cropRect?.let { crop ->
+                            put("left", crop.leftFrac.toDouble())
+                            put("top", crop.topFrac.toDouble())
+                            put("right", crop.rightFrac.toDouble())
+                            put("bottom", crop.bottomFrac.toDouble())
+                            put("preset", crop.preset.name)
+                        }
+                    })
+                }
+            }.toString(),
+            KEY_ORIGINAL_AUDIO_VOLUME to request.originalAudioVolumeRatio
         )
     }
 }

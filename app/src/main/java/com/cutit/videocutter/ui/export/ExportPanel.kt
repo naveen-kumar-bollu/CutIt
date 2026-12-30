@@ -52,6 +52,8 @@ fun ExportPanel(
     onChooseOutput: (OutputContainer) -> Unit,
     onDismiss: () -> Unit,
     directSaveByDefault: Boolean = true,
+    editSummary: String? = null,
+    forcedReencode: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     var showAdvanced by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
@@ -78,6 +80,9 @@ fun ExportPanel(
             IconButton(onClick = onDismiss) {
                 Icon(Icons.Rounded.Close, contentDescription = "Close export settings")
             }
+        }
+        if (!editSummary.isNullOrBlank()) {
+            Text(editSummary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
 
         when {
@@ -106,11 +111,18 @@ fun ExportPanel(
                             modifier = Modifier.weight(1f),
                             title = if (fast) "Fast (Lossless)" else "Exact (Re-encode)",
                             detail = if (fast) "Instant, original quality" else "Frame-accurate cuts",
-                            selected = state.selectedMode == mode,
-                            enabled = !state.isExporting,
+                            selected = state.selectedMode == mode || (forcedReencode && !fast && state.selectedMode != ExportMode.PRECISION),
+                            enabled = !state.isExporting && !(forcedReencode && fast),
                             onClick = { viewModel.selectMode(mode) }
                         )
                     }
+                }
+                if (forcedReencode) {
+                    Text(
+                        "Exact mode is required for this edit.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 if (!audioOnly) {
@@ -194,7 +206,7 @@ fun ExportPanel(
                         }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         streams.forEach { stream ->
-                            val enabled = !state.isExporting && (!state.requiresReencode || stream.type == MediaStreamType.VIDEO || stream.type == MediaStreamType.AUDIO)
+                            val enabled = !state.isExporting && (!(state.requiresReencode || forcedReencode) || stream.type == MediaStreamType.VIDEO || stream.type == MediaStreamType.AUDIO)
                             StreamRow(stream, stream.index in state.selectedStreamIndexes, enabled) { viewModel.toggleStream(stream) }
                         }
                     }

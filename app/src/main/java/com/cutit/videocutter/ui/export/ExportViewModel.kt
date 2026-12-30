@@ -386,7 +386,10 @@ class ExportViewModel(
         playbackSpeed: Float = 1.0f,
         isReversed: Boolean = false,
         externalAudio: com.cutit.videocutter.domain.model.ExternalAudioTrack? = null,
-        extraInputUris: List<String> = emptyList()
+        extraInputUris: List<String> = emptyList(),
+        audioSegments: List<com.cutit.videocutter.domain.model.AudioTimelineSegment> = emptyList(),
+        extraClips: List<com.cutit.videocutter.domain.model.ExtraClipItem> = emptyList(),
+        originalAudioVolumeRatio: Float = 1f
     ) {
         val current = _uiState.value
         val input = sourceUri ?: return
@@ -400,13 +403,29 @@ class ExportViewModel(
         }
         if (!hasValidPrimaryStream) return
 
+        val requiresFeatureReencode = extraInputUris.isNotEmpty() || extraClips.any { clip ->
+            clip.sourceStartMs > 0L || clip.effectiveSourceEndMs < clip.durationMs || clip.playbackSpeed != 1f || clip.cropRect?.isDefault == false
+        } || audioSegments.isNotEmpty() || externalAudio != null || cropRect?.isDefault == false || playbackSpeed != 1f || isReversed || cuts.isNotEmpty() || trimMode != TrimMode.KEEP_SELECTION
+        val effectiveMode = if (requiresFeatureReencode) ExportMode.PRECISION else current.selectedMode
+        val requestStreamIndexes = if (requiresFeatureReencode) {
+            current.selectedStreamIndexes.filter { id ->
+                streams.any { it.index == id && (it.type == MediaStreamType.VIDEO || it.type == MediaStreamType.AUDIO) }
+            }.toSet()
+        } else current.selectedStreamIndexes
+        if (requestStreamIndexes.isEmpty()) return
+        if (requestStreamIndexes != current.selectedStreamIndexes || effectiveMode != current.selectedMode) {
+            _uiState.update {
+                it.copy(selectedStreamIndexes = requestStreamIndexes, selectedMode = effectiveMode)
+            }
+        }
+
         val request = ExportRequest(
             inputUri = input.toString(),
             outputUri = outputUri.toString(),
             selection = selection,
             outputContainer = container,
-            mode = current.selectedMode,
-            selectedStreamIndexes = current.selectedStreamIndexes,
+            mode = effectiveMode,
+            selectedStreamIndexes = requestStreamIndexes,
             trimMode = trimMode,
             cuts = cuts,
             rotationDegrees = current.rotationDegrees,
@@ -420,7 +439,10 @@ class ExportViewModel(
             playbackSpeed = playbackSpeed,
             isReversed = isReversed,
             externalAudio = externalAudio,
-            extraInputUris = extraInputUris
+            extraInputUris = extraInputUris,
+            audioSegments = audioSegments,
+            extraClips = extraClips,
+            originalAudioVolumeRatio = originalAudioVolumeRatio
         )
         val work = OneTimeWorkRequestBuilder<ExportWorker>()
             .setInputData(ExportWorker.inputData(request, exportDurationMs))
@@ -446,7 +468,7 @@ class ExportViewModel(
             it.copy(
                 isExporting = true,
                 progress = 0f,
-                status = "Preparing ${current.selectedMode.displayName} export…",
+                status = "Preparing ${request.mode.displayName} export…",
                 error = null
             )
         }

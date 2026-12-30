@@ -99,12 +99,36 @@ data class ExternalAudioTrack(
         get() = if (endMs > startMs) endMs - startMs else durationMs
 }
 
+/** One non-destructive audio region placed on the output timeline. */
+data class AudioTimelineSegment(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val uri: String,
+    val displayName: String = "Audio",
+    val mediaDurationMs: Long = 0L,
+    val sourceStartMs: Long = 0L,
+    val sourceEndMs: Long = 0L,
+    val timelineStartMs: Long = 0L,
+    val volumeRatio: Float = 1f,
+    val mode: ExternalAudioMode = ExternalAudioMode.OVERLAY_MIX
+) {
+    val sourceDurationMs: Long get() = (sourceEndMs - sourceStartMs).coerceAtLeast(0L)
+    val timelineEndMs: Long get() = timelineStartMs + sourceDurationMs
+}
+
 data class ExtraClipItem(
     val id: String = java.util.UUID.randomUUID().toString(),
     val uri: String,
     val displayName: String = "Clip",
-    val durationMs: Long = 0L
-)
+    val durationMs: Long = 0L,
+    val sourceStartMs: Long = 0L,
+    val sourceEndMs: Long = durationMs,
+    val playbackSpeed: Float = 1f,
+    val cropRect: CropRect? = null
+) {
+    val effectiveSourceEndMs: Long get() = sourceEndMs.takeIf { it > sourceStartMs } ?: durationMs
+    val editedDurationMs: Long
+        get() = ((effectiveSourceEndMs - sourceStartMs).coerceAtLeast(0L) / playbackSpeed.coerceAtLeast(0.01f)).toLong()
+}
 
 data class ExportRequest(
     val inputUri: String,
@@ -127,7 +151,10 @@ data class ExportRequest(
     val isReversed: Boolean = false,
     val externalAudio: ExternalAudioTrack? = null,
     val extraInputUris: List<String> = emptyList(),
-    val exportDurationMs: Long = 0L
+    val exportDurationMs: Long = 0L,
+    val audioSegments: List<AudioTimelineSegment> = emptyList(),
+    val extraClips: List<ExtraClipItem> = emptyList(),
+    val originalAudioVolumeRatio: Float = 1.0f
 )
 
 sealed interface ExportEvent {

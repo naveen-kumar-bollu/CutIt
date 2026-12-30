@@ -19,6 +19,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -37,6 +38,9 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -44,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.exoplayer.ExoPlayer
 import com.cutit.videocutter.domain.model.CropAspectRatio
 import com.cutit.videocutter.domain.model.CropRect
+import com.cutit.videocutter.domain.model.CanvasAspectRatio
 import com.cutit.videocutter.domain.timecode.Timecode
 import com.cutit.videocutter.ui.components.VisualCropOverlay
 import kotlinx.coroutines.flow.StateFlow
@@ -55,8 +60,12 @@ fun CropEditorDialog(
     playheadState: StateFlow<Long>,
     isPlaying: Boolean,
     frameAspectRatio: Float,
+    sourceWidth: Int = 0,
+    sourceHeight: Int = 0,
     rotationDegrees: Int,
     initialCropRect: CropRect?,
+    canvasAspectRatio: CanvasAspectRatio = CanvasAspectRatio.ORIGINAL,
+    onCanvasAspectRatioChange: (CanvasAspectRatio) -> Unit = {},
     onTogglePlayback: () -> Unit,
     onDismiss: () -> Unit,
     onApply: (CropRect?) -> Unit
@@ -109,15 +118,8 @@ fun CropEditorDialog(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Crop video", style = MaterialTheme.typography.titleLarge, color = Color.White)
-                        Text(
-                            "Drag a corner to resize or drag inside to reposition",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = Color.White.copy(alpha = 0.7f)
-                        )
-                    }
                     TextButton(onClick = onDismiss) { Text("Cancel") }
+                    Text("Crop", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Color.White, textAlign = TextAlign.Center)
                     Button(onClick = { onApply(draftCrop.takeUnless { it.isDefault }) }) { Text("Done") }
                 }
 
@@ -166,6 +168,13 @@ fun CropEditorDialog(
                         }
                     }
                 }
+                Text(
+                    "Drag a corner to resize or drag inside to reposition",
+                    modifier = Modifier.fillMaxWidth(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.65f),
+                    textAlign = TextAlign.Center
+                )
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Aspect ratio", style = MaterialTheme.typography.labelLarge, color = Color.White)
@@ -183,28 +192,41 @@ fun CropEditorDialog(
                     }
                 }
 
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Background blur", style = MaterialTheme.typography.labelLarge, color = Color.White)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CanvasAspectRatio.entries.forEach { ratio ->
+                            FilterChip(
+                                selected = canvasAspectRatio == ratio,
+                                onClick = { onCanvasAspectRatioChange(ratio) },
+                                label = { Text(ratio.label) }
+                            )
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        "${(draftCrop.widthFrac * 100).toInt()}% × ${(draftCrop.heightFrac * 100).toInt()}%",
-                        color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.labelMedium
-                    )
+                    val cropDimensions = if (sourceWidth > 0 && sourceHeight > 0) {
+                        "${(sourceWidth * draftCrop.widthFrac).toInt()} × ${(sourceHeight * draftCrop.heightFrac).toInt()}"
+                    } else "${(draftCrop.widthFrac * 100).toInt()}% × ${(draftCrop.heightFrac * 100).toInt()}%"
+                    Text(cropDimensions, color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(Timecode.formatCompact(playheadMs), color = Color.White.copy(alpha = 0.75f))
                         FilledTonalButton(
                             onClick = onTogglePlayback,
                             modifier = Modifier.padding(start = 10.dp),
-                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                         ) {
-                            Text(if (isPlaying) "Pause preview" else "Play preview", textAlign = TextAlign.Center)
+                            Icon(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, contentDescription = if (isPlaying) "Pause crop preview" else "Play crop preview")
                         }
-                        IconButton(onClick = { draftCrop = CropRect() }) {
-                            Text("↺", color = Color.White, style = MaterialTheme.typography.titleLarge)
-                        }
+                        TextButton(onClick = { draftCrop = CropRect() }) { Text("Reset") }
                     }
                 }
             }

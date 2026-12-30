@@ -112,6 +112,7 @@ import com.cutit.videocutter.data.storage.MediaPickerIntents
 import com.cutit.videocutter.data.repository.VideoMetadataRepository
 import com.cutit.videocutter.data.repository.ExportHistoryItem
 import com.cutit.videocutter.domain.model.OutputContainer
+import com.cutit.videocutter.domain.model.AudioTimelineSegment
 import com.cutit.videocutter.domain.model.ExtraClipItem
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
@@ -152,6 +153,7 @@ fun HomeScreen(
     val context = LocalContext.current
     var videoUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     var promotedMergeTail by remember { mutableStateOf<List<ExtraClipItem>?>(null) }
+    var promotedAudioState by remember { mutableStateOf<Pair<List<AudioTimelineSegment>, Float>?>(null) }
     var pendingOutputContainer by remember { mutableStateOf<OutputContainer?>(null) }
     var pendingUseDirectSave by remember { mutableStateOf(false) }
     var pendingOutputName by remember { mutableStateOf<String?>(null) }
@@ -209,6 +211,10 @@ fun HomeScreen(
             promotedMergeTail?.let { remainingClips ->
                 editorViewModel.setExtraClipsAfterPrimaryPromotion(remainingClips)
                 promotedMergeTail = null
+            }
+            promotedAudioState?.let { (segments, originalVolume) ->
+                editorViewModel.restoreAudioTracks(segments, originalVolume)
+                promotedAudioState = null
             }
             metadataViewModel.load(selectedUri)
             val mode = if (appSettings.processingMode == "precision") ExportMode.PRECISION else ExportMode.FAST_STREAM_COPY
@@ -283,7 +289,10 @@ fun HomeScreen(
                 playbackSpeed = editorState.exportPlaybackSpeed,
                 isReversed = editorState.isReversed,
                 externalAudio = editorState.externalAudio,
-                extraInputUris = editorState.extraClips.map { it.uri }
+                extraInputUris = editorState.extraClips.map { it.uri },
+                audioSegments = editorState.audioSegments,
+                extraClips = editorState.extraClips,
+                originalAudioVolumeRatio = editorState.originalAudioVolumeRatio
             )
         }
         pendingOutputName = null
@@ -343,7 +352,10 @@ fun HomeScreen(
                     playbackSpeed = editorState.exportPlaybackSpeed,
                     isReversed = editorState.isReversed,
                     externalAudio = editorState.externalAudio,
-                    extraInputUris = editorState.extraClips.map { it.uri }
+                    extraInputUris = editorState.extraClips.map { it.uri },
+                    audioSegments = editorState.audioSegments,
+                    extraClips = editorState.extraClips,
+                    originalAudioVolumeRatio = editorState.originalAudioVolumeRatio
                 )
             } else {
                 Toast.makeText(
@@ -491,7 +503,60 @@ fun HomeScreen(
                             val nextPrimary = clips.firstOrNull()
                             if (nextPrimary != null) {
                                 promotedMergeTail = clips.drop(1)
+                                promotedAudioState = editorState.audioSegments to editorState.originalAudioVolumeRatio
                                 videoUri = Uri.parse(nextPrimary.uri)
+                            }
+                        },
+                        onReorderClip = { clipId, targetPosition ->
+                            val currentUri = videoUri ?: return@VideoWorkspace
+                            val clips = editorState.extraClips
+                            if (clips.isEmpty()) return@VideoWorkspace
+
+                            val baseDuration = (metadataState.metadata?.durationMs ?: editorState.durationMs).coerceAtLeast(1L)
+                            val baseName = metadataState.metadata?.displayName
+                                ?: currentUri.lastPathSegment?.substringAfterLast('/')
+                                ?: "Video"
+                            val sourceRanges = if (editorState.selection == null) {
+                                listOf(TrimSelection(0L, baseDuration))
+                            } else {
+                                editorState.keptSegments.mapNotNull { range ->
+                                    val start = range.startMs.coerceIn(0L, baseDuration)
+                                    val end = range.endMs.coerceIn(0L, baseDuration)
+                                    if (end > start) TrimSelection(start, end) else null
+                                }
+                            }
+                            val previousPrimarySegments = sourceRanges.mapIndexed { index, range ->
+                                ExtraClipItem(
+                                    uri = currentUri.toString(),
+                                    displayName = if (sourceRanges.size == 1) baseName else "$baseName · part ${index + 1}",
+                                    durationMs = baseDuration,
+                                    sourceStartMs = range.startMs,
+                                    sourceEndMs = range.endMs,
+                                    playbackSpeed = editorState.exportPlaybackSpeed,
+                                    cropRect = editorState.cropRect
+                                )
+                            }
+
+                            if (clipId == null) {
+                                val newPrimary = clips.firstOrNull() ?: return@VideoWorkspace
+                                val newTail = clips.filterNot { it.id == newPrimary.id }.toMutableList()
+                                newTail.addAll((targetPosition - 1).coerceIn(0, newTail.size), previousPrimarySegments)
+                                promotedMergeTail = newTail
+                                promotedAudioState = editorState.audioSegments to editorState.originalAudioVolumeRatio
+                                videoUri = Uri.parse(newPrimary.uri)
+                            } else {
+                                val sourceIndex = clips.indexOfFirst { it.id == clipId }
+                                if (sourceIndex < 0) return@VideoWorkspace
+                                if (targetPosition == 0) {
+                                    val newPrimary = clips[sourceIndex]
+                                    val newTail = clips.filterNot { it.id == newPrimary.id }.toMutableList()
+                                    newTail.addAll(0, previousPrimarySegments)
+                                    promotedMergeTail = newTail
+                                    promotedAudioState = editorState.audioSegments to editorState.originalAudioVolumeRatio
+                                    videoUri = Uri.parse(newPrimary.uri)
+                                } else {
+                                    editorViewModel.moveExtraClip(clipId, targetPosition - 1)
+                                }
                             }
                         },
                         onExitEditor = { videoUri = null },

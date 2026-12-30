@@ -110,23 +110,23 @@ class CutItUnitTest {
         vm.setDuration(60_000L)
         vm.setStart(10_000L)
         vm.setEnd(40_000L)
-        assertEquals(10_000L, vm.uiState.value.playheadMs)
+        assertEquals(10_000L, vm.playheadMs.value)
 
         // Seeking before IN or after OUT clamps strictly inside [10_000, 40_000].
         vm.setPlayhead(2_000L)
-        assertEquals(10_000L, vm.uiState.value.playheadMs)
+        assertEquals(10_000L, vm.playheadMs.value)
         vm.setPlayhead(55_000L)
-        assertEquals(40_000L, vm.uiState.value.playheadMs)
+        assertEquals(40_000L, vm.playheadMs.value)
 
         // Pulling OUT left of playhead clamps playhead to the new OUT.
         vm.setPlayhead(35_000L)
         vm.setEnd(25_000L)
-        assertEquals(25_000L, vm.uiState.value.playheadMs)
+        assertEquals(25_000L, vm.playheadMs.value)
 
         // Pushing IN right of playhead clamps playhead to the new IN.
         vm.setPlayhead(15_000L)
         vm.setStart(20_000L)
-        assertEquals(20_000L, vm.uiState.value.playheadMs)
+        assertEquals(20_000L, vm.playheadMs.value)
     }
 
     @Test
