@@ -8,6 +8,7 @@ import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.Flip
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -69,6 +71,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
@@ -80,13 +85,16 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.cutit.videocutter.data.repository.VideoMetadataRepository
 import com.cutit.videocutter.data.storage.MediaPickerIntents
 import com.cutit.videocutter.domain.model.AudioTimelineSegment
 import com.cutit.videocutter.domain.model.CanvasAspectRatio
 import com.cutit.videocutter.domain.model.ExternalAudioMode
 import com.cutit.videocutter.domain.model.ExternalAudioTrack
 import com.cutit.videocutter.domain.model.ExtraClipItem
+import com.cutit.videocutter.domain.model.MergeTransition
 import com.cutit.videocutter.domain.model.VideoAdjustments
+import com.cutit.videocutter.domain.model.VideoFilterPreset
 import com.cutit.videocutter.domain.timecode.Timecode
 import com.cutit.videocutter.ui.theme.CutItTrackInactive
 import kotlinx.coroutines.Dispatchers
@@ -109,9 +117,13 @@ fun VideoEditingTools(
     onJumpToClip: (Int) -> Unit,
     selectedToolTab: Int,
     isAudioOnly: Boolean = false,
+    metadataRepository: VideoMetadataRepository? = null,
+    previewingSegmentId: String? = null,
+    onTogglePreviewAudioSegment: (AudioTimelineSegment) -> Unit = {},
+    onSeekAudioSegment: (AudioTimelineSegment, Long) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
-    if (selectedToolTab !in 1..5) return
+    if (selectedToolTab !in 1..6) return
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
@@ -129,7 +141,15 @@ fun VideoEditingTools(
                 1 -> CropAndCanvasPanel(editorState, viewModel, onOpenVisualCrop)
                 2 -> AdjustmentsPanel(editorState, viewModel)
                 3 -> SpeedAndReversePanel(editorState, viewModel)
-                4 -> AudioAndBgmPanel(editorState, viewModel, isAudioOnly = isAudioOnly)
+                4 -> AudioAndBgmPanel(
+                    editorState = editorState,
+                    viewModel = viewModel,
+                    isAudioOnly = isAudioOnly,
+                    metadataRepository = metadataRepository,
+                    previewingSegmentId = previewingSegmentId,
+                    onTogglePreviewAudioSegment = onTogglePreviewAudioSegment,
+                    onSeekAudioSegment = onSeekAudioSegment
+                )
                 5 -> MultiClipMergePanel(
                     editorState = editorState,
                     primaryClipName = primaryClipName,
@@ -139,6 +159,11 @@ fun VideoEditingTools(
                     onReorderClip = onReorderClip,
                     onEditClipCrop = onEditClipCrop,
                     onJumpToClip = onJumpToClip,
+                    isAudioOnly = isAudioOnly
+                )
+                6 -> OverlayEditorPanel(
+                    editorState = editorState,
+                    viewModel = viewModel,
                     isAudioOnly = isAudioOnly
                 )
             }
@@ -216,6 +241,19 @@ private fun AdjustmentsPanel(
             }
         }
 
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            VideoFilterPreset.entries.forEach { preset ->
+                FilterChip(
+                    selected = preset.matches(adj),
+                    onClick = { viewModel.applyFilterPreset(preset) },
+                    label = { Text(preset.label, maxLines = 1, softWrap = false) }
+                )
+            }
+        }
+
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
                 selected = adj.flipHorizontal,
@@ -264,7 +302,11 @@ private fun AdjustmentsPanel(
             onFinished = { viewModel.recordUndoSnapshot() }
         )
         Text(
-            "Color changes apply on export; flip updates preview live.",
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                "Hold preview to compare original vs edited."
+            } else {
+                "Color changes apply on export; flip updates preview live."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -445,7 +487,11 @@ private fun SpeedAndReversePanel(
 private fun AudioAndBgmPanel(
     editorState: EditorUiState,
     viewModel: EditorViewModel,
-    isAudioOnly: Boolean = false
+    isAudioOnly: Boolean = false,
+    metadataRepository: VideoMetadataRepository? = null,
+    previewingSegmentId: String? = null,
+    onTogglePreviewAudioSegment: (AudioTimelineSegment) -> Unit = {},
+    onSeekAudioSegment: (AudioTimelineSegment, Long) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val pickerScope = rememberCoroutineScope()
@@ -658,23 +704,66 @@ private fun AudioAndBgmPanel(
                             onFinished = { viewModel.recordUndoSnapshot() }
                         )
 
+                        val isPreviewingThis = previewingSegmentId == segment.id
                         Row(
                             Modifier.fillMaxWidth().padding(top = 2.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Trim Track", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
-                            Text(
-                                "${Timecode.formatCompact(segment.sourceStartMs)} – ${Timecode.formatCompact(segment.sourceEndMs)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                Text("Trim Track", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+                                Text(
+                                    "${Timecode.formatCompact(segment.sourceStartMs)} – ${Timecode.formatCompact(segment.sourceEndMs)} · ${Timecode.formatCompact(segment.sourceDurationMs)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = accent
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(50),
+                                color = if (isPreviewingThis) accent else accent.copy(alpha = 0.14f),
+                                border = BorderStroke(1.dp, accent.copy(alpha = if (isPreviewingThis) 1f else 0.55f)),
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(50))
+                                    .clickable { onTogglePreviewAudioSegment(segment) }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        if (isPreviewingThis) Icons.Rounded.Stop else Icons.Rounded.PlayArrow,
+                                        contentDescription = if (isPreviewingThis) "Stop audio preview" else "Preview selected audio",
+                                        tint = if (isPreviewingThis) MaterialTheme.colorScheme.onPrimary else accent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        if (isPreviewingThis) "Stop" else "Preview",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (isPreviewingThis) MaterialTheme.colorScheme.onPrimary else accent,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
-                        AudioSegmentTimeline(
+                        AudioSourceTrimmer(
                             segment = segment,
-                            durationMs = editorState.exportedDurationMs.coerceAtLeast(1L),
-                            onMove = viewModel::moveAudioSegment,
-                            onTrim = viewModel::trimAudioSegment
+                            videoDurationMs = editorState.exportedDurationMs.coerceAtLeast(1L),
+                            metadataRepository = metadataRepository,
+                            onTrim = { id, startMs, endMs ->
+                                viewModel.trimAudioSegment(id, startMs, endMs)
+                            },
+                            onTrimCommitted = { startMs, endMs ->
+                                onSeekAudioSegment(
+                                    segment.copy(sourceStartMs = startMs, sourceEndMs = endMs),
+                                    startMs
+                                )
+                            },
+                            onMoveStartInVideo = { newStartMs ->
+                                viewModel.moveAudioSegment(segment.id, newStartMs)
+                            }
                         )
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(
@@ -719,87 +808,277 @@ private fun AudioAndBgmPanel(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AudioSegmentTimeline(
+private fun AudioSourceTrimmer(
     segment: AudioTimelineSegment,
-    durationMs: Long,
-    onMove: (String, Long) -> Unit,
-    onTrim: (String, Long, Long) -> Unit
+    videoDurationMs: Long,
+    metadataRepository: VideoMetadataRepository?,
+    onTrim: (id: String, sourceStartMs: Long, sourceEndMs: Long) -> Unit,
+    onTrimCommitted: (sourceStartMs: Long, sourceEndMs: Long) -> Unit,
+    onMoveStartInVideo: (timelineStartMs: Long) -> Unit
 ) {
-    val density = LocalDensity.current
     val accent = MaterialTheme.colorScheme.primary
     val trackInactive = CutItTrackInactive
+    val mediaDurationMs = segment.mediaDurationMs.coerceAtLeast(segment.sourceEndMs).coerceAtLeast(1_000L)
+    val minSelectionMs = minOf(500L, mediaDurationMs)
+    val density = LocalDensity.current
 
-    BoxWithConstraints(
-        Modifier
-            .fillMaxWidth()
-            .height(36.dp)
-            .padding(vertical = 4.dp),
-        contentAlignment = Alignment.CenterStart
+    val currentSegment by rememberUpdatedState(segment)
+    val currentOnTrim by rememberUpdatedState(onTrim)
+    val currentOnTrimCommitted by rememberUpdatedState(onTrimCommitted)
+
+    val amplitudes by produceState<List<Float>>(
+        initialValue = remember(segment.id) {
+            List(64) { idx ->
+                val v = kotlin.math.abs(kotlin.math.sin(idx * 0.42 + 0.7) * 0.65 + kotlin.math.sin(idx * 1.13) * 0.35)
+                v.toFloat().coerceIn(0.18f, 0.95f)
+            }
+        },
+        segment.uri,
+        metadataRepository
     ) {
-        val timelineWidthPx = with(density) { maxWidth.toPx() }
-        val widthFraction = (segment.sourceDurationMs.toFloat() / durationMs).coerceIn(0.035f, 1f)
-        val segmentWidth = (maxWidth * widthFraction).coerceAtLeast(24.dp)
-        val maxLeft = (maxWidth - segmentWidth).coerceAtLeast(0.dp)
-        val left = (maxWidth * (segment.timelineStartMs.toFloat() / durationMs).coerceIn(0f, 1f))
-            .coerceAtMost(maxLeft)
+        if (metadataRepository == null) return@produceState
+        val loaded = runCatching {
+            withContext(Dispatchers.IO) {
+                metadataRepository.loadAudioAmplitudes(Uri.parse(segment.uri), count = 64)
+            }
+        }.getOrNull()
+        if (!loaded.isNullOrEmpty()) value = loaded
+    }
 
-        Box(
-            Modifier
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        BoxWithConstraints(
+            modifier = Modifier
                 .fillMaxWidth()
-                .height(4.dp)
-                .background(trackInactive, shape = CircleShape)
-        )
-
-        Box(
-            Modifier
-                .offset(x = left)
-                .width(segmentWidth)
-                .height(36.dp)
-                .pointerInput(segment.id, durationMs, timelineWidthPx) {
-                    var originMs = segment.timelineStartMs
-                    var draggedMs = 0L
-                    var originSourceStartMs = segment.sourceStartMs
-                    var originSourceEndMs = segment.sourceEndMs
-                    var dragMode = 0
-                    detectDragGestures(
-                        onDragStart = { down ->
-                            originMs = segment.timelineStartMs
-                            draggedMs = 0L
-                            originSourceStartMs = segment.sourceStartMs
-                            originSourceEndMs = segment.sourceEndMs
-                            dragMode = when {
-                                down.x <= 20.dp.toPx() -> -1
-                                down.x >= size.width - 20.dp.toPx() -> 1
-                                else -> 0
-                            }
-                        },
-                        onDrag = { change, amount ->
-                            change.consume()
-                            draggedMs += (amount.x / timelineWidthPx * durationMs).toLong()
-                            when (dragMode) {
-                                -1 -> {
-                                    val nextStart = (originSourceStartMs + draggedMs).coerceIn(0L, (originSourceEndMs - 1L).coerceAtLeast(0L))
-                                    onTrim(segment.id, nextStart, originSourceEndMs)
-                                }
-                                1 -> {
-                                    val minEnd = originSourceStartMs + 1L
-                                    val nextEnd = (originSourceEndMs + draggedMs).coerceIn(minEnd, segment.mediaDurationMs.coerceAtLeast(minEnd))
-                                    onTrim(segment.id, originSourceStartMs, nextEnd)
-                                }
-                                else -> {
-                                    val maxStart = (durationMs - segment.sourceDurationMs).coerceAtLeast(0L)
-                                    onMove(segment.id, (originMs + draggedMs).coerceIn(0L, maxStart))
-                                }
-                            }
-                        }
-                    )
-                },
+                .height(54.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
             contentAlignment = Alignment.CenterStart
         ) {
-            Box(Modifier.fillMaxWidth().height(4.dp).background(accent))
-            Box(Modifier.align(Alignment.CenterStart).size(14.dp).background(accent, shape = CircleShape))
-            Box(Modifier.align(Alignment.CenterEnd).size(14.dp).background(accent, shape = CircleShape))
+            val widthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+            val startFrac = (segment.sourceStartMs.toFloat() / mediaDurationMs).coerceIn(0f, 1f)
+            val endFrac = (segment.sourceEndMs.toFloat() / mediaDurationMs).coerceIn(startFrac, 1f)
+            val handleWidthPx = with(density) { 10.dp.toPx() }
+            val hitZonePx = with(density) { 26.dp.toPx() }
+
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .pointerInput(segment.id, mediaDurationMs, widthPx) {
+                        var dragMode = 0 // -1 = left, 1 = right, 2 = slide window
+                        var originStartMs = 0L
+                        var originEndMs = 0L
+                        var accumDeltaMs = 0L
+                        var latestStartMs = 0L
+                        var latestEndMs = 0L
+
+                        detectDragGestures(
+                            onDragStart = { down ->
+                                val snap = currentSegment
+                                originStartMs = snap.sourceStartMs.coerceIn(0L, mediaDurationMs)
+                                originEndMs = snap.sourceEndMs.coerceIn(originStartMs, mediaDurationMs)
+                                latestStartMs = originStartMs
+                                latestEndMs = originEndMs
+                                accumDeltaMs = 0L
+
+                                val sX = (originStartMs.toFloat() / mediaDurationMs) * widthPx
+                                val eX = (originEndMs.toFloat() / mediaDurationMs) * widthPx
+                                dragMode = when {
+                                    abs(down.x - sX) <= hitZonePx && abs(down.x - sX) <= abs(down.x - eX) -> -1
+                                    abs(down.x - eX) <= hitZonePx -> 1
+                                    down.x in sX..eX -> 2
+                                    down.x < sX -> -1
+                                    else -> 1
+                                }
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                accumDeltaMs += (dragAmount.x / widthPx * mediaDurationMs).toLong()
+                                when (dragMode) {
+                                    -1 -> {
+                                        latestStartMs = (originStartMs + accumDeltaMs)
+                                            .coerceIn(0L, (originEndMs - minSelectionMs).coerceAtLeast(0L))
+                                        latestEndMs = originEndMs
+                                    }
+                                    1 -> {
+                                        latestStartMs = originStartMs
+                                        latestEndMs = (originEndMs + accumDeltaMs)
+                                            .coerceIn((originStartMs + minSelectionMs).coerceAtMost(mediaDurationMs), mediaDurationMs)
+                                    }
+                                    2 -> {
+                                        val windowLen = (originEndMs - originStartMs).coerceAtLeast(minSelectionMs)
+                                        val maxStart = (mediaDurationMs - windowLen).coerceAtLeast(0L)
+                                        latestStartMs = (originStartMs + accumDeltaMs).coerceIn(0L, maxStart)
+                                        latestEndMs = latestStartMs + windowLen
+                                    }
+                                }
+                                currentOnTrim(currentSegment.id, latestStartMs, latestEndMs)
+                            },
+                            onDragEnd = {
+                                currentOnTrimCommitted(latestStartMs, latestEndMs)
+                            },
+                            onDragCancel = {
+                                currentOnTrimCommitted(latestStartMs, latestEndMs)
+                            }
+                        )
+                    }
+            ) {
+                val barCount = amplitudes.size.coerceAtLeast(1)
+                val step = size.width / barCount
+                val barWidth = (step * 0.56f).coerceAtLeast(2f)
+                val midY = size.height / 2f
+                val maxBarHalfH = size.height * 0.36f
+                val selLeftPx = startFrac * size.width
+                val selRightPx = endFrac * size.width
+
+                // Draw waveform bars (dimmed outside selected region, bright inside)
+                amplitudes.forEachIndexed { idx, amp ->
+                    val x = idx * step + (step - barWidth) / 2f
+                    val centerX = x + barWidth / 2f
+                    val inSelection = centerX in selLeftPx..selRightPx
+                    val halfH = (amp.coerceIn(0.12f, 1f) * maxBarHalfH).coerceAtLeast(3f)
+                    drawRoundRect(
+                        color = if (inSelection) accent.copy(alpha = 0.92f) else trackInactive.copy(alpha = 0.65f),
+                        topLeft = Offset(x, midY - halfH),
+                        size = Size(barWidth, halfH * 2f),
+                        cornerRadius = CornerRadius(barWidth / 2f, barWidth / 2f)
+                    )
+                }
+
+                // Dimmed unselected wings
+                if (selLeftPx > 0f) {
+                    drawRect(
+                        color = Color.Black.copy(alpha = 0.42f),
+                        topLeft = Offset.Zero,
+                        size = Size(selLeftPx, size.height)
+                    )
+                }
+                if (selRightPx < size.width) {
+                    drawRect(
+                        color = Color.Black.copy(alpha = 0.42f),
+                        topLeft = Offset(selRightPx, 0f),
+                        size = Size(size.width - selRightPx, size.height)
+                    )
+                }
+
+                // Selected region top/bottom outline rails
+                val railStroke = 2.dp.toPx()
+                drawRect(
+                    color = accent,
+                    topLeft = Offset(selLeftPx, 0f),
+                    size = Size((selRightPx - selLeftPx).coerceAtLeast(railStroke), railStroke)
+                )
+                drawRect(
+                    color = accent,
+                    topLeft = Offset(selLeftPx, size.height - railStroke),
+                    size = Size((selRightPx - selLeftPx).coerceAtLeast(railStroke), railStroke)
+                )
+
+                // Left & right thick coral handles
+                val clampedLeftHandle = selLeftPx.coerceIn(0f, (size.width - handleWidthPx).coerceAtLeast(0f))
+                val clampedRightHandle = (selRightPx - handleWidthPx).coerceIn(0f, (size.width - handleWidthPx).coerceAtLeast(0f))
+                val gripColor = Color.White.copy(alpha = 0.85f)
+                val gripW = 2.dp.toPx()
+                val gripH = 14.dp.toPx()
+
+                drawRoundRect(
+                    color = accent,
+                    topLeft = Offset(clampedLeftHandle, 0f),
+                    size = Size(handleWidthPx, size.height),
+                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                )
+                drawRoundRect(
+                    color = gripColor,
+                    topLeft = Offset(clampedLeftHandle + (handleWidthPx - gripW) / 2f, midY - gripH / 2f),
+                    size = Size(gripW, gripH),
+                    cornerRadius = CornerRadius(gripW / 2f, gripW / 2f)
+                )
+
+                drawRoundRect(
+                    color = accent,
+                    topLeft = Offset(clampedRightHandle, 0f),
+                    size = Size(handleWidthPx, size.height),
+                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                )
+                drawRoundRect(
+                    color = gripColor,
+                    topLeft = Offset(clampedRightHandle + (handleWidthPx - gripW) / 2f, midY - gripH / 2f),
+                    size = Size(gripW, gripH),
+                    cornerRadius = CornerRadius(gripW / 2f, gripW / 2f)
+                )
+            }
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text("00:00", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                "Drag handles or slide window",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+            )
+            Text(
+                Timecode.formatCompact(mediaDurationMs),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        if (videoDurationMs > 1_000L) {
+            val maxTimelineStartMs = (videoDurationMs - 1_000L).coerceAtLeast(1_000L)
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Start in video",
+                    modifier = Modifier.width(92.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Slider(
+                    value = segment.timelineStartMs.coerceIn(0L, maxTimelineStartMs).toFloat(),
+                    onValueChange = { onMoveStartInVideo(it.toLong()) },
+                    valueRange = 0f..maxTimelineStartMs.toFloat(),
+                    modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(
+                        thumbColor = accent,
+                        activeTrackColor = accent,
+                        inactiveTrackColor = trackInactive
+                    ),
+                    thumb = {
+                        Box(modifier = Modifier.size(16.dp).background(accent, shape = CircleShape))
+                    },
+                    track = { sliderState ->
+                        SliderDefaults.Track(
+                            sliderState = sliderState,
+                            modifier = Modifier.height(4.dp),
+                            colors = SliderDefaults.colors(
+                                thumbColor = accent,
+                                activeTrackColor = accent,
+                                inactiveTrackColor = trackInactive
+                            ),
+                            drawStopIndicator = null
+                        )
+                    }
+                )
+                Text(
+                    Timecode.formatCompact(segment.timelineStartMs),
+                    modifier = Modifier.width(46.dp),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
         }
     }
 }
@@ -1154,6 +1433,52 @@ private fun MultiClipMergePanel(
                                 )
                             }
                         )
+                    }
+                }
+            }
+        }
+
+        if (editorState.extraClips.isNotEmpty()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "Transition",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MergeTransition.entries.forEach { transition ->
+                        FilterChip(
+                            selected = editorState.mergeTransition == transition,
+                            onClick = { viewModel.setMergeTransition(transition) },
+                            label = { Text(transition.label, maxLines = 1, softWrap = false) }
+                        )
+                    }
+                }
+            }
+            if (editorState.mergeTransition == MergeTransition.CROSSFADE) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "Duration",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(300L to "0.3s", 500L to "0.5s", 1_000L to "1.0s").forEach { (ms, label) ->
+                            FilterChip(
+                                selected = editorState.transitionDurationMs == ms,
+                                onClick = { viewModel.setTransitionDurationMs(ms) },
+                                label = { Text(label, maxLines = 1, softWrap = false) }
+                            )
+                        }
                     }
                 }
             }

@@ -9,9 +9,12 @@ import com.cutit.videocutter.domain.model.CropRect
 import com.cutit.videocutter.domain.model.ExternalAudioMode
 import com.cutit.videocutter.domain.model.ExternalAudioTrack
 import com.cutit.videocutter.domain.model.ExtraClipItem
+import com.cutit.videocutter.domain.model.MediaOverlayItem
+import com.cutit.videocutter.domain.model.MergeTransition
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
 import com.cutit.videocutter.domain.model.VideoAdjustments
+import com.cutit.videocutter.domain.model.VideoFilterPreset
 import com.cutit.videocutter.domain.model.computeKeptSegments
 import com.cutit.videocutter.domain.timecode.Timecode
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -47,7 +50,11 @@ data class EditorUiState(
     val externalAudio: ExternalAudioTrack? = null,
     val extraClips: List<ExtraClipItem> = emptyList(),
     val audioSegments: List<AudioTimelineSegment> = emptyList(),
-    val originalAudioVolumeRatio: Float = 1f
+    val originalAudioVolumeRatio: Float = 1f,
+    val mergeTransition: MergeTransition = MergeTransition.NONE,
+    val transitionDurationMs: Long = 500L,
+    val overlays: List<MediaOverlayItem> = emptyList(),
+    val selectedOverlayId: String? = null
 ) {
     val effectiveWindowEndMs: Long
         get() = if (windowEndMs > windowStartMs) windowEndMs else durationMs
@@ -72,9 +79,9 @@ data class EditorUiState(
             return trimmed || cuts.isNotEmpty() || (cropRect != null && !cropRect.isDefault) ||
                 canvasAspectRatio != CanvasAspectRatio.ORIGINAL || !adjustments.isDefault ||
                 exportPlaybackSpeed != 1f || isReversed || audioSegments.isNotEmpty() ||
-                extraClips.isNotEmpty()
+                extraClips.isNotEmpty() || overlays.isNotEmpty()
         }
-}
+    }
 
 class EditorViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(EditorUiState())
@@ -97,7 +104,10 @@ class EditorViewModel : ViewModel() {
         val externalAudio: ExternalAudioTrack?,
         val originalAudioVolumeRatio: Float,
         val extraClips: List<ExtraClipItem>,
-        val durationMs: Long
+        val durationMs: Long,
+        val mergeTransition: MergeTransition,
+        val transitionDurationMs: Long,
+        val overlays: List<MediaOverlayItem>
     )
 
     private val undoStack = ArrayDeque<EditorSnapshot>()
@@ -118,7 +128,10 @@ class EditorViewModel : ViewModel() {
         externalAudio = externalAudio,
         originalAudioVolumeRatio = originalAudioVolumeRatio,
         extraClips = extraClips,
-        durationMs = durationMs
+        durationMs = durationMs,
+        mergeTransition = mergeTransition,
+        transitionDurationMs = transitionDurationMs,
+        overlays = overlays
     )
 
     private fun applySnapshot(s: EditorSnapshot) {
@@ -139,6 +152,10 @@ class EditorViewModel : ViewModel() {
                 originalAudioVolumeRatio = s.originalAudioVolumeRatio,
                 extraClips = s.extraClips,
                 durationMs = s.durationMs,
+                mergeTransition = s.mergeTransition,
+                transitionDurationMs = s.transitionDurationMs,
+                overlays = s.overlays,
+                selectedOverlayId = it.selectedOverlayId?.takeIf { id -> s.overlays.any { ov -> ov.id == id } },
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
                 startError = null,
@@ -174,6 +191,7 @@ class EditorViewModel : ViewModel() {
             audioSegments = s.audioSegments,
             extraClips = s.extraClips,
             originalAudioVolumeRatio = s.originalAudioVolumeRatio,
+            overlays = s.overlays,
             updatedAtMs = System.currentTimeMillis()
         )
     }
@@ -209,6 +227,8 @@ class EditorViewModel : ViewModel() {
                 externalAudio = firstAudio,
                 extraClips = draft.extraClips,
                 originalAudioVolumeRatio = draft.originalAudioVolumeRatio,
+                overlays = draft.overlays,
+                selectedOverlayId = draft.overlays.firstOrNull()?.id,
                 windowStartMs = 0L,
                 windowEndMs = dur,
                 canUndo = false,
@@ -216,6 +236,62 @@ class EditorViewModel : ViewModel() {
             )
         }
         clampPlayheadToCurrentState()
+    }
+
+    fun addOverlay(item: MediaOverlayItem) {
+        recordUndoSnapshot()
+        _uiState.update { state ->
+            state.copy(
+                overlays = state.overlays + item,
+                selectedOverlayId = item.id
+            )
+        }
+    }
+
+    fun selectOverlay(id: String?) {
+        _uiState.update { it.copy(selectedOverlayId = id) }
+    }
+
+    fun updateOverlay(
+        id: String,
+        recordUndo: Boolean = false,
+        transform: (MediaOverlayItem) -> MediaOverlayItem
+    ) {
+        if (recordUndo) recordUndoSnapshot()
+        _uiState.update { state ->
+            state.copy(
+                overlays = state.overlays.map { item ->
+                    if (item.id == id) {
+                        val next = transform(item)
+                        next.copy(
+                            centerXFrac = next.centerXFrac.coerceIn(0.05f, 0.95f),
+                            centerYFrac = next.centerYFrac.coerceIn(0.05f, 0.95f),
+                            widthFrac = next.widthFrac.coerceIn(0.06f, 0.90f),
+                            opacity = next.opacity.coerceIn(0.10f, 1.0f),
+                            startMs = next.startMs.coerceAtLeast(0L),
+                            endMs = if (next.endMs > 0L) next.endMs.coerceAtLeast(next.startMs + 200L) else 0L
+                        )
+                    } else item
+                }
+            )
+        }
+    }
+
+    fun removeOverlay(id: String) {
+        recordUndoSnapshot()
+        _uiState.update { state ->
+            val remaining = state.overlays.filterNot { it.id == id }
+            state.copy(
+                overlays = remaining,
+                selectedOverlayId = if (state.selectedOverlayId == id) remaining.lastOrNull()?.id else state.selectedOverlayId
+            )
+        }
+    }
+
+    fun clearOverlays() {
+        if (_uiState.value.overlays.isEmpty()) return
+        recordUndoSnapshot()
+        _uiState.update { it.copy(overlays = emptyList(), selectedOverlayId = null) }
     }
 
     fun setDuration(durationMs: Long) {
@@ -675,6 +751,29 @@ class EditorViewModel : ViewModel() {
         _uiState.update { it.copy(adjustments = it.adjustments.copy(flipHorizontal = !it.adjustments.flipHorizontal)) }
     }
 
+    fun applyFilterPreset(preset: VideoFilterPreset) {
+        recordUndoSnapshot()
+        _uiState.update {
+            it.copy(
+                adjustments = it.adjustments.copy(
+                    brightness = preset.brightness,
+                    contrast = preset.contrast,
+                    saturation = preset.saturation
+                )
+            )
+        }
+    }
+
+    fun setMergeTransition(transition: MergeTransition) {
+        recordUndoSnapshot()
+        _uiState.update { it.copy(mergeTransition = transition) }
+    }
+
+    fun setTransitionDurationMs(durationMs: Long) {
+        recordUndoSnapshot()
+        _uiState.update { it.copy(transitionDurationMs = durationMs.coerceIn(200L, 1_500L)) }
+    }
+
     fun toggleFlipVertical() {
         recordUndoSnapshot()
         _uiState.update { it.copy(adjustments = it.adjustments.copy(flipVertical = !it.adjustments.flipVertical)) }
@@ -820,10 +919,17 @@ class EditorViewModel : ViewModel() {
 
     fun trimAudioSegment(id: String, sourceStartMs: Long, sourceEndMs: Long) {
         if (sourceEndMs <= sourceStartMs) return
+        val safeStart = sourceStartMs.coerceAtLeast(0L)
         _uiState.update { current ->
-            current.copy(audioSegments = current.audioSegments.map {
-                if (it.id == id) it.copy(sourceStartMs = sourceStartMs.coerceAtLeast(0L), sourceEndMs = sourceEndMs) else it
-            })
+            val firstId = current.audioSegments.firstOrNull()?.id
+            current.copy(
+                externalAudio = if (id == firstId) {
+                    current.externalAudio?.copy(startMs = safeStart, endMs = sourceEndMs)
+                } else current.externalAudio,
+                audioSegments = current.audioSegments.map {
+                    if (it.id == id) it.copy(sourceStartMs = safeStart, sourceEndMs = sourceEndMs) else it
+                }
+            )
         }
     }
 

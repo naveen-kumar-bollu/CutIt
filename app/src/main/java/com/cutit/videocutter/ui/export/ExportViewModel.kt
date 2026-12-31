@@ -20,14 +20,17 @@ import com.cutit.videocutter.domain.model.ExportRequest
 import com.cutit.videocutter.domain.model.ExternalAudioTrack
 import com.cutit.videocutter.domain.model.ExtraClipItem
 import com.cutit.videocutter.domain.model.MediaAnalysis
+import com.cutit.videocutter.domain.model.MediaOverlayItem
 import com.cutit.videocutter.domain.model.MediaStream
 import com.cutit.videocutter.domain.model.MediaStreamType
+import com.cutit.videocutter.domain.model.MergeTransition
 import com.cutit.videocutter.domain.model.OutputContainer
 import com.cutit.videocutter.domain.model.ResolutionPreset
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
 import com.cutit.videocutter.domain.model.VideoAdjustments
 import com.cutit.videocutter.domain.model.VideoMetadata
+import com.cutit.videocutter.domain.model.computeTargetVideoBitrateBps
 import com.cutit.videocutter.domain.model.isCopyCompatibleWith
 import com.cutit.videocutter.domain.timecode.Timecode
 import com.cutit.videocutter.media.engine.VideoEngine
@@ -45,8 +48,10 @@ import java.util.UUID
 
 enum class ExportPreset(val label: String) {
     ORIGINAL("Original"),
+    WHATSAPP_16MB("WhatsApp 16 MB"),
     WHATSAPP_480P("WhatsApp 480p"),
     SOCIAL_720P("Social 720p"),
+    YOUTUBE_1080P("YouTube 1080p"),
     AUDIO_MP3("Audio MP3"),
     GIF("GIF")
 }
@@ -64,6 +69,11 @@ data class ExportUiState(
     val fadeInSeconds: Float = 0f,
     val fadeOutSeconds: Float = 0f,
     val volumeBoostRatio: Float = 1.0f,
+    val normalizeAudio: Boolean = false,
+    val targetSizeMb: Int? = null,
+    val trackTitle: String = "",
+    val trackArtist: String = "",
+    val trackAlbum: String = "",
     val progress: Float = 0f,
     val status: String? = null,
     val error: String? = null,
@@ -83,11 +93,12 @@ data class ExportUiState(
     val isGifSelected: Boolean
         get() = selectedContainer?.isAnimatedImage == true
 
-    /** Re-encoding is strictly opt-in (Precision mode, GIF, or downscaling). */
+    /** Re-encoding is strictly opt-in (Precision mode, GIF, target size, loudness normalize, or downscaling). */
     val requiresReencode: Boolean
         get() = selectedMode == ExportMode.PRECISION ||
             isGifSelected ||
-            (!isAudioOnlySelected && resolutionPreset != ResolutionPreset.ORIGINAL)
+            normalizeAudio ||
+            (!isAudioOnlySelected && (resolutionPreset != ResolutionPreset.ORIGINAL || targetSizeMb != null))
 
     fun compatibleContainers(): List<OutputContainer> {
         val allStreams = analysis?.streams.orEmpty()
@@ -95,7 +106,7 @@ data class ExportUiState(
         val hasVideo = selected.any { it.isVideoTrack }
         val hasAudio = selected.any { it.type == MediaStreamType.AUDIO }
         val hasSubtitleOrOther = selected.any { it.type != MediaStreamType.VIDEO && it.type != MediaStreamType.AUDIO }
-        val reencoding = selectedMode == ExportMode.PRECISION || resolutionPreset != ResolutionPreset.ORIGINAL
+        val reencoding = selectedMode == ExportMode.PRECISION || resolutionPreset != ResolutionPreset.ORIGINAL || targetSizeMb != null || normalizeAudio
 
         val containers = mutableListOf<OutputContainer>()
         if (hasVideo) {
@@ -242,6 +253,7 @@ class ExportViewModel(
         val allStreams = current.analysis?.streams.orEmpty()
         when (preset) {
             ExportPreset.ORIGINAL -> {
+                _uiState.update { it.copy(targetSizeMb = null, normalizeAudio = false) }
                 setResolutionPreset(ResolutionPreset.ORIGINAL)
                 selectMode(ExportMode.FAST_STREAM_COPY)
                 val videoStreams = allStreams.filter { it.isVideoTrack || it.type == MediaStreamType.AUDIO }.mapTo(mutableSetOf()) { it.index }
@@ -253,21 +265,38 @@ class ExportViewModel(
                     st.copy(selectedStreamIndexes = videoStreams, selectedContainer = preferred)
                 }
             }
+            ExportPreset.WHATSAPP_16MB -> {
+                selectMode(ExportMode.PRECISION)
+                setResolutionPreset(ResolutionPreset.P720)
+                setTargetSizeMb(16)
+                if (OutputContainer.MP4 in _uiState.value.compatibleContainers()) selectContainer(OutputContainer.MP4)
+            }
             ExportPreset.WHATSAPP_480P -> {
+                setTargetSizeMb(null)
                 selectMode(ExportMode.PRECISION)
                 setResolutionPreset(ResolutionPreset.P480)
                 if (OutputContainer.MP4 in _uiState.value.compatibleContainers()) selectContainer(OutputContainer.MP4)
             }
             ExportPreset.SOCIAL_720P -> {
+                setTargetSizeMb(null)
                 selectMode(ExportMode.PRECISION)
                 setResolutionPreset(ResolutionPreset.P720)
                 if (OutputContainer.MP4 in _uiState.value.compatibleContainers()) selectContainer(OutputContainer.MP4)
             }
+            ExportPreset.YOUTUBE_1080P -> {
+                setTargetSizeMb(null)
+                selectMode(ExportMode.PRECISION)
+                setResolutionPreset(ResolutionPreset.P1080)
+                _uiState.update { it.copy(normalizeAudio = true) }
+                if (OutputContainer.MP4 in _uiState.value.compatibleContainers()) selectContainer(OutputContainer.MP4)
+            }
             ExportPreset.AUDIO_MP3 -> {
+                setTargetSizeMb(null)
                 selectMode(ExportMode.PRECISION)
                 if (OutputContainer.MP3 in _uiState.value.compatibleContainers()) selectContainer(OutputContainer.MP3)
             }
             ExportPreset.GIF -> {
+                setTargetSizeMb(null)
                 selectMode(ExportMode.PRECISION)
                 if (OutputContainer.GIF in _uiState.value.compatibleContainers()) selectContainer(OutputContainer.GIF)
             }
@@ -405,6 +434,16 @@ class ExportViewModel(
         if (state.isGifSelected) {
             return (seconds * 160_000.0).toLong().coerceAtLeast(32_768L)
         }
+        val targetMb = state.targetSizeMb
+        if (targetMb != null && targetMb > 0) {
+            val videoBps = computeTargetVideoBitrateBps(
+                targetSizeMb = targetMb,
+                durationMs = exportDurationMs,
+                audioBitrateBps = if (state.isAudioMuted) 0L else 192_000L
+            )
+            val totalBps = videoBps + if (state.isAudioMuted) 0L else 192_000L
+            return ((totalBps / 8.0) * seconds / 0.92).toLong().coerceAtLeast(32_768L)
+        }
         val estimatedBps: Double = if (state.requiresReencode && state.resolutionPreset != ResolutionPreset.ORIGINAL) {
             parseBitrateBps(state.resolutionPreset.targetBitrate).toDouble()
         } else {
@@ -437,6 +476,45 @@ class ExportViewModel(
         _uiState.update { it.copy(volumeBoostRatio = ratio.coerceIn(0f, 2f)) }
     }
 
+    fun toggleNormalizeAudio() {
+        _uiState.update { current ->
+            val next = !current.normalizeAudio
+            val mode = if (next || current.targetSizeMb != null || current.resolutionPreset != ResolutionPreset.ORIGINAL || current.isGifSelected) {
+                ExportMode.PRECISION
+            } else current.selectedMode
+            current.copy(normalizeAudio = next, selectedMode = mode)
+        }
+    }
+
+    fun setTargetSizeMb(sizeMb: Int?) {
+        _uiState.update { current ->
+            val sanitized = sizeMb?.coerceIn(2, 2_000)
+            val mode = if (sanitized != null) ExportMode.PRECISION else current.selectedMode
+            current.copy(targetSizeMb = sanitized, selectedMode = mode)
+        }
+    }
+
+    fun setTrackTitle(value: String) {
+        _uiState.update { it.copy(trackTitle = value) }
+    }
+
+    fun setTrackArtist(value: String) {
+        _uiState.update { it.copy(trackArtist = value) }
+    }
+
+    fun setTrackAlbum(value: String) {
+        _uiState.update { it.copy(trackAlbum = value) }
+    }
+
+    fun prefillTrackMetadata(title: String?, artist: String?) {
+        _uiState.update { current ->
+            current.copy(
+                trackTitle = current.trackTitle.ifBlank { title.orEmpty() },
+                trackArtist = current.trackArtist.ifBlank { artist.orEmpty() }
+            )
+        }
+    }
+
     fun startExport(
         selection: TrimSelection,
         outputUri: Uri,
@@ -453,7 +531,10 @@ class ExportViewModel(
         extraInputUris: List<String> = emptyList(),
         audioSegments: List<AudioTimelineSegment> = emptyList(),
         extraClips: List<ExtraClipItem> = emptyList(),
-        originalAudioVolumeRatio: Float = 1f
+        originalAudioVolumeRatio: Float = 1f,
+        mergeTransition: MergeTransition = MergeTransition.NONE,
+        transitionDurationMs: Long = 500L,
+        overlays: List<MediaOverlayItem> = emptyList()
     ) {
         val current = _uiState.value
         val input = sourceUri ?: return
@@ -467,23 +548,29 @@ class ExportViewModel(
         }
         if (!hasValidPrimaryStream) return
 
+        val validOverlays = if (container.isAudioOnly) emptyList() else overlays.filter { it.isValid }
+
         // Multi-segment trims/cuts can use lossless stream copy when no filter/re-encode edits are active.
         val hasAudioFilter = current.fadeInSeconds > 0f || current.fadeOutSeconds > 0f ||
-            kotlin.math.abs(current.volumeBoostRatio - 1f) > 0.01f
+            kotlin.math.abs(current.volumeBoostRatio - 1f) > 0.01f ||
+            current.normalizeAudio
         val requiresFeatureReencode = container.isAnimatedImage ||
             extraInputUris.isNotEmpty() ||
             extraClips.any { clip ->
                 clip.sourceStartMs > 0L || clip.effectiveSourceEndMs < clip.durationMs ||
                     clip.playbackSpeed != 1f || clip.cropRect?.isDefault == false
             } ||
+            (extraClips.isNotEmpty() && mergeTransition == MergeTransition.CROSSFADE) ||
             audioSegments.isNotEmpty() ||
             externalAudio != null ||
+            validOverlays.isNotEmpty() ||
             cropRect?.isDefault == false ||
             canvasAspectRatio != CanvasAspectRatio.ORIGINAL ||
             !adjustments.isDefault ||
             playbackSpeed != 1f ||
             isReversed ||
             hasAudioFilter ||
+            (!container.isAudioOnly && current.targetSizeMb != null) ||
             current.resolutionPreset != ResolutionPreset.ORIGINAL
 
         val effectiveMode = if (requiresFeatureReencode) ExportMode.PRECISION else current.selectedMode
@@ -497,6 +584,12 @@ class ExportViewModel(
             _uiState.update {
                 it.copy(selectedStreamIndexes = requestStreamIndexes, selectedMode = effectiveMode)
             }
+        }
+
+        val metadataOverrides = buildMap {
+            current.trackTitle.trim().takeIf { it.isNotEmpty() }?.let { put("title", it) }
+            current.trackArtist.trim().takeIf { it.isNotEmpty() }?.let { put("artist", it) }
+            current.trackAlbum.trim().takeIf { it.isNotEmpty() }?.let { put("album", it) }
         }
 
         val request = ExportRequest(
@@ -523,7 +616,13 @@ class ExportViewModel(
             extraInputUris = extraInputUris,
             audioSegments = audioSegments,
             extraClips = extraClips,
-            originalAudioVolumeRatio = originalAudioVolumeRatio
+            originalAudioVolumeRatio = originalAudioVolumeRatio,
+            normalizeAudio = current.normalizeAudio,
+            targetSizeMb = if (container.isAudioOnly || container.isAnimatedImage) null else current.targetSizeMb,
+            mergeTransition = mergeTransition,
+            transitionDurationMs = transitionDurationMs,
+            metadataOverrides = metadataOverrides,
+            overlays = validOverlays
         )
 
         enqueueExportRequest(request, exportDurationMs)

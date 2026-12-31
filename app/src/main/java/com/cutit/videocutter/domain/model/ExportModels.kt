@@ -105,6 +105,116 @@ data class VideoAdjustments(
             !flipVertical
 }
 
+enum class VideoFilterPreset(
+    val label: String,
+    val brightness: Float,
+    val contrast: Float,
+    val saturation: Float
+) {
+    NONE("Original", 0f, 1f, 1f),
+    VIVID("Vivid", 0.03f, 1.18f, 1.38f),
+    WARM("Warm", 0.04f, 1.08f, 1.18f),
+    CINEMATIC("Cinema", -0.04f, 1.24f, 0.85f),
+    BW("B&W", 0f, 1.16f, 0f),
+    FADE("Fade", 0.08f, 0.86f, 0.78f),
+    COOL("Cool", -0.02f, 1.10f, 0.90f);
+
+    fun matches(adjustments: VideoAdjustments): Boolean =
+        kotlin.math.abs(adjustments.brightness - brightness) < 0.015f &&
+            kotlin.math.abs(adjustments.contrast - contrast) < 0.015f &&
+            kotlin.math.abs(adjustments.saturation - saturation) < 0.015f
+}
+
+enum class MergeTransition(val label: String) {
+    NONE("Cut"),
+    CROSSFADE("Crossfade")
+}
+
+enum class OverlayType { IMAGE, TEXT }
+
+enum class OverlayTextStyle(val label: String) {
+    CLEAN("Clean"),
+    SHADOW("Shadow"),
+    BOXED("Boxed")
+}
+
+/**
+ * Picture-in-picture image/logo or text overlay positioned relative to the rendered video frame.
+ */
+data class MediaOverlayItem(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val type: OverlayType,
+    val imageUri: String? = null,
+    val displayName: String = if (type == OverlayType.IMAGE) "Logo" else "Text",
+    val text: String = "",
+    val textColorHex: Long = 0xFFFFFFFFL,
+    val textStyle: OverlayTextStyle = OverlayTextStyle.SHADOW,
+    val centerXFrac: Float = 0.5f,
+    val centerYFrac: Float = 0.5f,
+    val widthFrac: Float = if (type == OverlayType.IMAGE) 0.24f else 0.30f,
+    val opacity: Float = 1.0f,
+    val startMs: Long = 0L,
+    val endMs: Long = 0L
+) {
+    fun effectiveEndMs(totalDurationMs: Long): Long {
+        val safeTotal = totalDurationMs.coerceAtLeast(0L)
+        return if (endMs > startMs) endMs.coerceAtMost(safeTotal.takeIf { it > 0L } ?: endMs) else safeTotal
+    }
+
+    fun isVisibleAt(positionMs: Long, totalDurationMs: Long): Boolean {
+        val effEnd = effectiveEndMs(totalDurationMs)
+        return positionMs >= startMs && (effEnd <= 0L || positionMs <= effEnd)
+    }
+
+    val isValid: Boolean
+        get() = when (type) {
+            OverlayType.IMAGE -> !imageUri.isNullOrBlank()
+            OverlayType.TEXT -> text.isNotBlank()
+        }
+}
+
+/**
+ * Computes a target video bitrate (bps) to fit an export roughly under [targetSizeMb].
+ * Leaves headroom for container overhead and audio.
+ */
+fun computeTargetVideoBitrateBps(
+    targetSizeMb: Int,
+    durationMs: Long,
+    audioBitrateBps: Long = 192_000L
+): Long {
+    val safeDurationSec = (durationMs / 1_000.0).coerceAtLeast(1.0)
+    // Reserve ~8% headroom for MP4/MKV muxing overhead.
+    val totalBits = targetSizeMb.toDouble() * 1_000_000.0 * 8.0 * 0.92
+    val totalBps = (totalBits / safeDurationSec).toLong()
+    return (totalBps - audioBitrateBps).coerceIn(200_000L, 12_000_000L)
+}
+
+/**
+ * Builds a 4x5 Android ColorMatrix array approximating FFmpeg's eq=brightness:contrast:saturation filter.
+ */
+fun buildAdjustmentColorMatrixValues(
+    brightness: Float,
+    contrast: Float,
+    saturation: Float
+): FloatArray {
+    val b = (brightness.coerceIn(-0.5f, 0.5f)) * 255f
+    val c = contrast.coerceIn(0.5f, 2.0f)
+    val s = saturation.coerceIn(0.0f, 2.0f)
+    val lumR = 0.2126f
+    val lumG = 0.7152f
+    val lumB = 0.0722f
+    val sr = (1f - s) * lumR
+    val sg = (1f - s) * lumG
+    val sb = (1f - s) * lumB
+    val translate = (1f - c) * 127.5f + b
+    return floatArrayOf(
+        c * (sr + s), c * sg,       c * sb,       0f, translate,
+        c * sr,       c * (sg + s), c * sb,       0f, translate,
+        c * sr,       c * sg,       c * (sb + s), 0f, translate,
+        0f,           0f,           0f,           1f, 0f
+    )
+}
+
 enum class ExternalAudioMode(val label: String) {
     OVERLAY_MIX("Mix audio"),
     REPLACE_ORIGINAL("Replace")
@@ -181,7 +291,13 @@ data class ExportRequest(
     val exportDurationMs: Long = 0L,
     val audioSegments: List<AudioTimelineSegment> = emptyList(),
     val extraClips: List<ExtraClipItem> = emptyList(),
-    val originalAudioVolumeRatio: Float = 1.0f
+    val originalAudioVolumeRatio: Float = 1.0f,
+    val normalizeAudio: Boolean = false,
+    val targetSizeMb: Int? = null,
+    val mergeTransition: MergeTransition = MergeTransition.NONE,
+    val transitionDurationMs: Long = 500L,
+    val metadataOverrides: Map<String, String> = emptyMap(),
+    val overlays: List<MediaOverlayItem> = emptyList()
 )
 
 sealed interface ExportEvent {

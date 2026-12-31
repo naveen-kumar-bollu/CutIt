@@ -28,7 +28,11 @@ import com.cutit.videocutter.domain.model.ExportRequest
 import com.cutit.videocutter.domain.model.ExternalAudioMode
 import com.cutit.videocutter.domain.model.ExternalAudioTrack
 import com.cutit.videocutter.domain.model.ExtraClipItem
+import com.cutit.videocutter.domain.model.MediaOverlayItem
+import com.cutit.videocutter.domain.model.MergeTransition
 import com.cutit.videocutter.domain.model.OutputContainer
+import com.cutit.videocutter.domain.model.OverlayTextStyle
+import com.cutit.videocutter.domain.model.OverlayType
 import com.cutit.videocutter.domain.model.ResolutionPreset
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
@@ -403,6 +407,18 @@ class ExportWorker(
             put("extraInputUris", JSONArray(request.extraInputUris))
             put("audioSegments", serializeAudioSegments(request.audioSegments))
             put("extraClips", serializeExtraClips(request.extraClips))
+            put("normalizeAudio", request.normalizeAudio)
+            if (request.targetSizeMb != null) put("targetSizeMb", request.targetSizeMb)
+            put("mergeTransition", request.mergeTransition.name)
+            put("transitionDurationMs", request.transitionDurationMs)
+            if (request.metadataOverrides.isNotEmpty()) {
+                put("metadataOverrides", JSONObject().apply {
+                    request.metadataOverrides.forEach { (k, v) -> put(k, v) }
+                })
+            }
+            if (request.overlays.isNotEmpty()) {
+                put("overlays", serializeOverlays(request.overlays))
+            }
         }.toString()
 
         fun parseRequestJson(raw: String): ExportRequest {
@@ -474,7 +490,23 @@ class ExportWorker(
                 exportDurationMs = obj.optLong("exportDurationMs", 0L),
                 audioSegments = audioSegments,
                 extraClips = extraClips,
-                originalAudioVolumeRatio = obj.optDouble("originalAudioVolume", 1.0).toFloat()
+                originalAudioVolumeRatio = obj.optDouble("originalAudioVolume", 1.0).toFloat(),
+                normalizeAudio = obj.optBoolean("normalizeAudio", false),
+                targetSizeMb = if (obj.has("targetSizeMb")) obj.optInt("targetSizeMb").takeIf { it > 0 } else null,
+                mergeTransition = runCatching { MergeTransition.valueOf(obj.optString("mergeTransition")) }
+                    .getOrDefault(MergeTransition.NONE),
+                transitionDurationMs = obj.optLong("transitionDurationMs", 500L).coerceIn(200L, 1_500L),
+                metadataOverrides = obj.optJSONObject("metadataOverrides")?.let { metaObj ->
+                    buildMap {
+                        val keys = metaObj.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            val value = metaObj.optString(key).trim()
+                            if (value.isNotEmpty()) put(key, value)
+                        }
+                    }
+                }.orEmpty(),
+                overlays = parseOverlays(obj.optJSONArray("overlays")?.toString().orEmpty())
             )
         }
 
@@ -559,6 +591,51 @@ class ExportWorker(
                     sourceEndMs = item.optLong("out", item.optLong("duration", 0L)),
                     playbackSpeed = item.optDouble("speed", 1.0).toFloat(),
                     cropRect = crop
+                )
+            }
+        }.getOrDefault(emptyList())
+
+        private fun serializeOverlays(overlays: List<MediaOverlayItem>) = JSONArray().also { array ->
+            overlays.forEach { ov ->
+                array.put(JSONObject().apply {
+                    put("id", ov.id)
+                    put("type", ov.type.name)
+                    if (ov.imageUri != null) put("uri", ov.imageUri)
+                    put("name", ov.displayName)
+                    put("text", ov.text)
+                    put("color", ov.textColorHex)
+                    put("style", ov.textStyle.name)
+                    put("cx", ov.centerXFrac.toDouble())
+                    put("cy", ov.centerYFrac.toDouble())
+                    put("wf", ov.widthFrac.toDouble())
+                    put("op", ov.opacity.toDouble())
+                    put("s", ov.startMs)
+                    put("e", ov.endMs)
+                })
+            }
+        }
+
+        private fun parseOverlays(raw: String): List<MediaOverlayItem> = runCatching {
+            if (raw.isBlank()) return emptyList()
+            val array = JSONArray(raw)
+            List(array.length()) { index ->
+                val item = array.getJSONObject(index)
+                val type = runCatching { OverlayType.valueOf(item.optString("type")) }.getOrDefault(OverlayType.TEXT)
+                MediaOverlayItem(
+                    id = item.optString("id").ifBlank { UUID.randomUUID().toString() },
+                    type = type,
+                    imageUri = item.optString("uri").takeIf(String::isNotBlank),
+                    displayName = item.optString("name", if (type == OverlayType.IMAGE) "Logo" else "Text"),
+                    text = item.optString("text", ""),
+                    textColorHex = item.optLong("color", 0xFFFFFFFFL),
+                    textStyle = runCatching { OverlayTextStyle.valueOf(item.optString("style")) }
+                        .getOrDefault(OverlayTextStyle.SHADOW),
+                    centerXFrac = item.optDouble("cx", 0.5).toFloat().coerceIn(0.05f, 0.95f),
+                    centerYFrac = item.optDouble("cy", 0.5).toFloat().coerceIn(0.05f, 0.95f),
+                    widthFrac = item.optDouble("wf", if (type == OverlayType.IMAGE) 0.24 else 0.30).toFloat().coerceIn(0.06f, 0.90f),
+                    opacity = item.optDouble("op", 1.0).toFloat().coerceIn(0.1f, 1.0f),
+                    startMs = item.optLong("s", 0L).coerceAtLeast(0L),
+                    endMs = item.optLong("e", 0L).coerceAtLeast(0L)
                 )
             }
         }.getOrDefault(emptyList())

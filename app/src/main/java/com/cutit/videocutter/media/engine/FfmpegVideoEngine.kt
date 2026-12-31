@@ -17,14 +17,19 @@ import com.cutit.videocutter.domain.model.AudioTimelineSegment
 import com.cutit.videocutter.domain.model.ExternalAudioMode
 import com.cutit.videocutter.domain.model.ExternalAudioTrack
 import com.cutit.videocutter.domain.model.MediaAnalysis
+import com.cutit.videocutter.domain.model.MediaOverlayItem
 import com.cutit.videocutter.domain.model.MediaStream
 import com.cutit.videocutter.domain.model.MediaStreamType
+import com.cutit.videocutter.domain.model.MergeTransition
 import com.cutit.videocutter.domain.model.OutputContainer
+import com.cutit.videocutter.domain.model.OverlayTextStyle
+import com.cutit.videocutter.domain.model.OverlayType
 import com.cutit.videocutter.domain.model.ResolutionPreset
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
 import com.cutit.videocutter.domain.model.VideoAdjustments
 import com.cutit.videocutter.domain.model.computeKeptSegments
+import com.cutit.videocutter.domain.model.computeTargetVideoBitrateBps
 import com.cutit.videocutter.domain.model.isCopyCompatibleWith
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.CancellationException
@@ -414,7 +419,14 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         val hasExternalAudio = audioTracks.isNotEmpty()
         val hasExtraInputs = request.extraInputUris.isNotEmpty()
 
-        val hasAudioFilters = request.fadeInSeconds > 0f || request.fadeOutSeconds > 0f || request.volumeBoostRatio != 1.0f
+        val hasAudioFilters = request.fadeInSeconds > 0f ||
+            request.fadeOutSeconds > 0f ||
+            request.volumeBoostRatio != 1.0f ||
+            request.normalizeAudio
+        val hasTargetSize = !isAudioOnly && !isGif && request.targetSizeMb != null && request.targetSizeMb > 0
+        val hasMergeTransition = request.mergeTransition == MergeTransition.CROSSFADE && sourceSegments.size > 1
+        val activeOverlays = if (!isAudioOnly && hasVideo) request.overlays.filter { it.isValid } else emptyList()
+        val hasOverlays = activeOverlays.isNotEmpty()
 
         val needsVideoEncode = hasVideo && (
             isGif ||
@@ -426,7 +438,10 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                 hasAdjustments ||
                 hasSpeed ||
                 hasReverse ||
-                hasExtraInputs
+                hasExtraInputs ||
+                hasTargetSize ||
+                hasMergeTransition ||
+                hasOverlays
             )
         val needsAudioEncode = !isGif && (hasExternalAudio || (hasAnyAudio && (
             request.mode == ExportMode.PRECISION ||
@@ -434,7 +449,8 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                 hasAudioFilters ||
                 hasSpeed ||
                 hasReverse ||
-                hasExtraInputs
+                hasExtraInputs ||
+                hasMergeTransition
             )))
         val needsReencode = needsVideoEncode || needsAudioEncode
 
@@ -453,13 +469,18 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
             "cutit_export_${UUID.randomUUID()}.${request.outputContainer.extension}"
         )
         var artworkFile: File? = null
+        val tempOverlayFiles = mutableListOf<File>()
 
         try {
             if (isAudioOnly && request.outputContainer.supportsEmbeddedArtwork) {
                 artworkFile = extractEmbeddedArtworkFile(Uri.parse(request.inputUri), sourceAnalysis)
             }
             if (isMultiSegment && !needsReencode) {
-                val sourceTags = if (isAudioOnly) readAudioMetadataTags(Uri.parse(request.inputUri)) else emptyMap()
+                val sourceTags = if (isAudioOnly) {
+                    readAudioMetadataTags(Uri.parse(request.inputUri)) + request.metadataOverrides.filterValues(String::isNotBlank)
+                } else {
+                    request.metadataOverrides.filterValues(String::isNotBlank)
+                }
                 // Lossless stream-copy multi-segment stitch via temp segments + concat demuxer.
                 exportMultiSegmentLossless(
                     request = request,
@@ -501,7 +522,21 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                     "setsar=1,fps=30,format=yuv420p,settb=AVTB"
                 val normalizeAudio = "aresample=48000,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo"
 
-                val useFastSingleCopy = !needsReencode && !isMultiSegment && extraInputs.isEmpty() && audioInputs.isEmpty()
+                val postFilterSize = computePostFilterVideoSize(
+                    baseWidth = targetSize.first,
+                    baseHeight = targetSize.second,
+                    rotationDegrees = request.rotationDegrees,
+                    cropRect = request.cropRect,
+                    resolutionPreset = request.resolutionPreset,
+                    canvasAspectRatio = request.canvasAspectRatio
+                )
+                val resolvedOverlays = if (!isAudioOnly && hasOverlays) {
+                    activeOverlays.mapNotNull { item ->
+                        resolveOverlayInput(item, postFilterSize.first, postFilterSize.second, tempOverlayFiles)
+                    }
+                } else emptyList()
+
+                val useFastSingleCopy = !needsReencode && !isMultiSegment && extraInputs.isEmpty() && audioInputs.isEmpty() && resolvedOverlays.isEmpty()
                 val args = buildList {
                     addAll(listOf("-hide_banner", "-nostdin", "-y"))
                     if (useFastSingleCopy && isAudioOnly && artworkFile != null) {
@@ -521,6 +556,10 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                         index
                     } else {
                         null
+                    }
+                    val firstOverlayInputIndex = 1 + extraInputs.size + audioInputs.size + if (artworkInputIndex != null) 1 else 0
+                    resolvedOverlays.forEach { resolved ->
+                        addAll(listOf("-i", resolved.inputPath))
                     }
                     val firstAudioInputIndex = 1 + extraInputs.size
                     val hasAudioInputs = audioInputs.isNotEmpty()
@@ -546,6 +585,10 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                         if (!hasAudio) add("-an")
                         addAll(listOf("-avoid_negative_ts", "make_zero"))
                         addAll(listOf("-map_metadata", "0"))
+                        request.metadataOverrides.forEach { (key, value) ->
+                            val clean = value.trim()
+                            if (clean.isNotEmpty()) addAll(listOf("-metadata", "$key=$clean"))
+                        }
                         val normalizedRotation = request.rotationDegrees.mod(360)
                         if (!isAudioOnly && normalizedRotation != 0) {
                             addAll(listOf("-metadata:s:v:0", "rotate=$normalizedRotation"))
@@ -613,22 +656,52 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                             val totalConcatClips = sourceSegments.size
 
                             if (totalConcatClips > 1) {
-                                sourceSegments.indices.forEach { i ->
-                                    if (hasMainVideo) append("[v0_$i]")
-                                    if (hasOrigAudio) append("[a0_$i]")
-                                }
-                                val vFlag = if (hasMainVideo) 1 else 0
-                                val aFlag = if (hasOrigAudio) 1 else 0
-                                if (hasMainVideo && hasOrigAudio) {
-                                    append("concat=n=$totalConcatClips:v=$vFlag:a=$aFlag[vconcat][aconcat];")
-                                    finalVLabel = "[vconcat]"
-                                    finalALabel = "[aconcat]"
-                                } else if (hasMainVideo) {
-                                    append("concat=n=$totalConcatClips:v=1:a=0[vconcat];")
-                                    finalVLabel = "[vconcat]"
-                                } else if (hasOrigAudio) {
-                                    append("concat=n=$totalConcatClips:v=0:a=1[aconcat];")
-                                    finalALabel = "[aconcat]"
+                                val minSegDurMs = sourceSegments.minOf { it.outputDurationMs }
+                                val canCrossfade = request.mergeTransition == MergeTransition.CROSSFADE &&
+                                    minSegDurMs >= 600L
+                                if (canCrossfade) {
+                                    val fadeMs = request.transitionDurationMs.coerceIn(200L, minSegDurMs / 2L)
+                                    val fadeSec = String.format(Locale.ROOT, "%.3f", fadeMs / 1_000.0)
+                                    if (hasMainVideo) {
+                                        var prevLabel = "[v0_0]"
+                                        var runningDurMs = sourceSegments[0].outputDurationMs
+                                        for (i in 1 until totalConcatClips) {
+                                            val offsetMs = (runningDurMs - fadeMs).coerceAtLeast(100L)
+                                            val offsetSec = String.format(Locale.ROOT, "%.3f", offsetMs / 1_000.0)
+                                            val outLabel = if (i == totalConcatClips - 1) "[vconcat]" else "[vx$i]"
+                                            append("${prevLabel}[v0_$i]xfade=transition=fade:duration=$fadeSec:offset=$offsetSec$outLabel;")
+                                            prevLabel = outLabel
+                                            runningDurMs = offsetMs + sourceSegments[i].outputDurationMs
+                                        }
+                                        finalVLabel = "[vconcat]"
+                                    }
+                                    if (hasOrigAudio) {
+                                        var prevLabel = "[a0_0]"
+                                        for (i in 1 until totalConcatClips) {
+                                            val outLabel = if (i == totalConcatClips - 1) "[aconcat]" else "[ax$i]"
+                                            append("${prevLabel}[a0_$i]acrossfade=d=$fadeSec:c1=tri:c2=tri$outLabel;")
+                                            prevLabel = outLabel
+                                        }
+                                        finalALabel = "[aconcat]"
+                                    }
+                                } else {
+                                    sourceSegments.indices.forEach { i ->
+                                        if (hasMainVideo) append("[v0_$i]")
+                                        if (hasOrigAudio) append("[a0_$i]")
+                                    }
+                                    val vFlag = if (hasMainVideo) 1 else 0
+                                    val aFlag = if (hasOrigAudio) 1 else 0
+                                    if (hasMainVideo && hasOrigAudio) {
+                                        append("concat=n=$totalConcatClips:v=$vFlag:a=$aFlag[vconcat][aconcat];")
+                                        finalVLabel = "[vconcat]"
+                                        finalALabel = "[aconcat]"
+                                    } else if (hasMainVideo) {
+                                        append("concat=n=$totalConcatClips:v=1:a=0[vconcat];")
+                                        finalVLabel = "[vconcat]"
+                                    } else if (hasOrigAudio) {
+                                        append("concat=n=$totalConcatClips:v=0:a=1[aconcat];")
+                                        finalALabel = "[aconcat]"
+                                    }
                                 }
                             } else {
                                 if (hasMainVideo) finalVLabel = "[v0_0]"
@@ -639,6 +712,33 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                                 if (vFilterOps.isNotBlank()) {
                                     append("${finalVLabel}${vFilterOps}[vout];")
                                     finalVLabel = "[vout]"
+                                }
+                                resolvedOverlays.forEachIndexed { idx, resolved ->
+                                    val ov = resolved.item
+                                    val inIdx = firstOverlayInputIndex + idx
+                                    val ovLabel = "[ov_$idx]"
+                                    val prepOps = buildList {
+                                        if (resolved.scaleWidthPx != null) {
+                                            add("scale=${resolved.scaleWidthPx}:-2:flags=lanczos")
+                                        }
+                                        if (ov.opacity < 0.99f) {
+                                            val alpha = String.format(Locale.ROOT, "%.3f", ov.opacity.coerceIn(0.05f, 1.0f))
+                                            add("format=rgba,colorchannelmixer=aa=$alpha")
+                                        }
+                                    }
+                                    val sourceLabel = if (prepOps.isNotEmpty()) {
+                                        append("[$inIdx:v]${prepOps.joinToString(",")}$ovLabel;")
+                                        ovLabel
+                                    } else {
+                                        "[$inIdx:v]"
+                                    }
+                                    val cx = String.format(Locale.ROOT, "%.4f", ov.centerXFrac.coerceIn(0.0f, 1.0f))
+                                    val cy = String.format(Locale.ROOT, "%.4f", ov.centerYFrac.coerceIn(0.0f, 1.0f))
+                                    val startSec = seconds(ov.startMs.coerceAtLeast(0L))
+                                    val endSec = seconds(ov.effectiveEndMs(targetProgressDurationMs).coerceAtLeast(ov.startMs + 50L))
+                                    val outLabel = "[vov_$idx]"
+                                    append("${finalVLabel}${sourceLabel}overlay=x='main_w*$cx-overlay_w/2':y='main_h*$cy-overlay_h/2':eof_action=repeat:enable='between(t,$startSec,$endSec)'$outLabel;")
+                                    finalVLabel = outLabel
                                 }
                             }
 
@@ -701,7 +801,12 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
 
                         if (hasVideo && !isAudioOnly) {
                             addAll(listOf("-map", finalVLabel))
-                            if (!isGif) addAll(videoEncoderArgs(request.outputContainer, request.resolutionPreset))
+                            if (!isGif) {
+                                val targetBitrateBps = request.targetSizeMb?.takeIf { it > 0 }?.let { mb ->
+                                    computeTargetVideoBitrateBps(mb, targetProgressDurationMs)
+                                }
+                                addAll(videoEncoderArgs(request.outputContainer, request.resolutionPreset, targetBitrateBps))
+                            }
                         } else if (isAudioOnly && artworkInputIndex != null) {
                             appendArtworkMuxArgs(this, artworkInputIndex, request.outputContainer)
                         } else if (isAudioOnly) {
@@ -715,6 +820,12 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
                             add("-an")
                         }
                         if (!isGif) addAll(listOf("-map_metadata", "0"))
+                        if (!isGif) {
+                            request.metadataOverrides.forEach { (key, value) ->
+                                val clean = value.trim()
+                                if (clean.isNotEmpty()) addAll(listOf("-metadata", "$key=$clean"))
+                            }
+                        }
                         if (!isGif) addAll(listOf("-avoid_negative_ts", "make_zero"))
                     }
 
@@ -760,6 +871,7 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
         } finally {
             runCatching { stagedOutput.delete() }
             runCatching { artworkFile?.delete() }
+            tempOverlayFiles.forEach { runCatching { it.delete() } }
         }
         close()
         awaitClose { }
@@ -1144,31 +1256,44 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
             if (request.volumeBoostRatio != 1.0f && request.volumeBoostRatio >= 0f) {
                 add("volume=${request.volumeBoostRatio}")
             }
+            if (request.normalizeAudio) {
+                add("loudnorm=I=-16:TP=-1.5:LRA=11")
+            }
         }.joinToString(",")
     }
 
-    /** Encoders supplied by the LGPL `ffmpeg-kit-full` artifact with resolution-aware bitrates. */
-    private fun videoEncoderArgs(container: OutputContainer, resolutionPreset: ResolutionPreset): List<String> = when (container) {
-        OutputContainer.MP4, OutputContainer.MOV, OutputContainer.MKV -> listOf(
-            "-c:v", "libopenh264",
-            "-b:v", resolutionPreset.targetBitrate,
-            // Regular IDR/keyframes keep merged exports seekable in Android players.
-            "-g", "60",
-            "-profile:v", "constrained_baseline",
-            "-pix_fmt", "yuv420p"
-        )
-        OutputContainer.WEBM -> listOf(
-            "-c:v", "libvpx-vp9",
-            "-b:v", when (resolutionPreset) {
+    /** Encoders supplied by the LGPL `ffmpeg-kit-full` artifact with resolution-aware or target-size bitrates. */
+    private fun videoEncoderArgs(
+        container: OutputContainer,
+        resolutionPreset: ResolutionPreset,
+        targetBitrateBps: Long? = null
+    ): List<String> = when (container) {
+        OutputContainer.MP4, OutputContainer.MOV, OutputContainer.MKV -> {
+            val bitrate = targetBitrateBps?.let { "${(it / 1_000L).coerceAtLeast(200L)}k" } ?: resolutionPreset.targetBitrate
+            listOf(
+                "-c:v", "libopenh264",
+                "-b:v", bitrate,
+                // Regular IDR/keyframes keep merged exports seekable in Android players.
+                "-g", "60",
+                "-profile:v", "constrained_baseline",
+                "-pix_fmt", "yuv420p"
+            )
+        }
+        OutputContainer.WEBM -> {
+            val bitrate = targetBitrateBps?.let { "${(it / 1_000L).coerceAtLeast(200L)}k" } ?: when (resolutionPreset) {
                 ResolutionPreset.P480 -> "1M"
                 ResolutionPreset.P720 -> "2M"
                 ResolutionPreset.P1080 -> "4M"
                 ResolutionPreset.ORIGINAL -> "4M"
-            },
-            "-deadline", "realtime",
-            "-cpu-used", "6",
-            "-pix_fmt", "yuv420p"
-        )
+            }
+            listOf(
+                "-c:v", "libvpx-vp9",
+                "-b:v", bitrate,
+                "-deadline", "realtime",
+                "-cpu-used", "6",
+                "-pix_fmt", "yuv420p"
+            )
+        }
         else -> error("${container.name} does not support video encoding")
     }
 
@@ -1185,6 +1310,170 @@ class FfmpegVideoEngine(context: Context) : VideoEngine {
 
     private fun seconds(milliseconds: Long): String =
         String.format(Locale.ROOT, "%.3f", milliseconds / 1_000.0)
+
+    private fun computePostFilterVideoSize(
+        baseWidth: Int,
+        baseHeight: Int,
+        rotationDegrees: Int,
+        cropRect: CropRect?,
+        resolutionPreset: ResolutionPreset,
+        canvasAspectRatio: CanvasAspectRatio
+    ): Pair<Int, Int> {
+        var w = baseWidth.coerceAtLeast(2)
+        var h = baseHeight.coerceAtLeast(2)
+        if (cropRect != null && !cropRect.isDefault) {
+            w = (w * cropRect.widthFrac).toInt().coerceAtLeast(2)
+            h = (h * cropRect.heightFrac).toInt().coerceAtLeast(2)
+        }
+        val normRot = rotationDegrees.mod(360)
+        if (normRot == 90 || normRot == 270) {
+            val tmp = w; w = h; h = tmp
+        }
+        val maxH = resolutionPreset.maxHeight
+        if (maxH != null && h > maxH) {
+            val scale = maxH.toDouble() / h.toDouble()
+            w = (w * scale).toInt().coerceAtLeast(2)
+            h = maxH
+        }
+        val canvasRatio = canvasAspectRatio.ratio
+        if (canvasRatio != null && canvasRatio > 0f) {
+            val newW = maxOf(w, (h * canvasRatio).toInt())
+            val newH = maxOf(h, (w / canvasRatio).toInt())
+            w = newW
+            h = newH
+        }
+        fun even(value: Int) = (value.coerceAtLeast(2) / 2) * 2
+        return even(w) to even(h)
+    }
+
+    private suspend fun resolveOverlayInput(
+        item: MediaOverlayItem,
+        videoWidth: Int,
+        videoHeight: Int,
+        tempFiles: MutableList<File>
+    ): ResolvedOverlay? = withContext(Dispatchers.IO) {
+        when (item.type) {
+            OverlayType.IMAGE -> {
+                val rawUri = item.imageUri ?: return@withContext null
+                val localFile = when {
+                    rawUri.startsWith("/") -> File(rawUri).takeIf { it.isFile && it.length() > 0L }
+                    rawUri.startsWith("file://") -> Uri.parse(rawUri).path?.let(::File)?.takeIf { it.isFile && it.length() > 0L }
+                    else -> {
+                        val ext = when (appContext.contentResolver.getType(Uri.parse(rawUri))?.lowercase()) {
+                            "image/png" -> "png"
+                            "image/webp" -> "webp"
+                            else -> "jpg"
+                        }
+                        val temp = File(appContext.cacheDir, "cutit_img_ov_${UUID.randomUUID()}.$ext")
+                        runCatching {
+                            appContext.contentResolver.openInputStream(Uri.parse(rawUri))?.use { input ->
+                                temp.outputStream().use { out -> input.copyTo(out) }
+                            }
+                            temp.takeIf { it.isFile && it.length() > 0L }?.also { tempFiles.add(it) }
+                        }.getOrElse {
+                            temp.delete()
+                            null
+                        }
+                    }
+                } ?: return@withContext null
+                val scaledWidth = (videoWidth * item.widthFrac.coerceIn(0.06f, 0.90f)).toInt()
+                    .coerceIn(24, videoWidth.coerceAtLeast(24))
+                val evenWidth = (scaledWidth / 2) * 2
+                ResolvedOverlay(item = item, inputPath = localFile.absolutePath, scaleWidthPx = evenWidth.coerceAtLeast(2))
+            }
+            OverlayType.TEXT -> {
+                val pngFile = renderTextOverlayToPng(item, videoWidth, videoHeight) ?: return@withContext null
+                tempFiles.add(pngFile)
+                ResolvedOverlay(item = item, inputPath = pngFile.absolutePath, scaleWidthPx = null)
+            }
+        }
+    }
+
+    private fun renderTextOverlayToPng(
+        item: MediaOverlayItem,
+        videoWidth: Int,
+        videoHeight: Int
+    ): File? {
+        val text = item.text.trim()
+        if (text.isEmpty()) return null
+        return runCatching {
+            val fontSizePx = (videoWidth * item.widthFrac.coerceIn(0.06f, 0.90f) * 0.22f)
+                .coerceIn(18f, (videoHeight * 0.35f).coerceAtLeast(24f))
+            val textPaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = item.textColorHex.toInt()
+                textSize = fontSizePx
+                typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                if (item.textStyle == OverlayTextStyle.SHADOW) {
+                    setShadowLayer(fontSizePx * 0.14f, 0f, fontSizePx * 0.05f, android.graphics.Color.argb(210, 0, 0, 0))
+                }
+            }
+            val maxLineWidth = (videoWidth * 0.86f).toInt().coerceAtLeast(100)
+            val lines = text.split('\n')
+            val measuredMax = lines.maxOfOrNull { line -> textPaint.measureText(line) } ?: fontSizePx
+            val layoutWidth = kotlin.math.ceil(measuredMax.toDouble()).toInt().coerceIn(1, maxLineWidth)
+
+            val layout = android.text.StaticLayout.Builder
+                .obtain(text, 0, text.length, textPaint, layoutWidth)
+                .setAlignment(android.text.Layout.Alignment.ALIGN_CENTER)
+                .setIncludePad(true)
+                .build()
+
+            val padX = when (item.textStyle) {
+                OverlayTextStyle.BOXED -> (fontSizePx * 0.44f).toInt()
+                OverlayTextStyle.SHADOW -> (fontSizePx * 0.24f).toInt()
+                OverlayTextStyle.CLEAN -> (fontSizePx * 0.12f).toInt()
+            }.coerceAtLeast(8)
+            val padY = when (item.textStyle) {
+                OverlayTextStyle.BOXED -> (fontSizePx * 0.24f).toInt()
+                OverlayTextStyle.SHADOW -> (fontSizePx * 0.20f).toInt()
+                OverlayTextStyle.CLEAN -> (fontSizePx * 0.10f).toInt()
+            }.coerceAtLeast(6)
+
+            val bitmapW = (layout.width + padX * 2).coerceIn(2, maxOf(2, videoWidth * 2))
+            val bitmapH = (layout.height + padY * 2).coerceIn(2, maxOf(2, videoHeight * 2))
+            val bitmap = android.graphics.Bitmap.createBitmap(bitmapW, bitmapH, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bitmap)
+
+            if (item.textStyle == OverlayTextStyle.BOXED) {
+                val r = android.graphics.Color.red(textPaint.color)
+                val g = android.graphics.Color.green(textPaint.color)
+                val b = android.graphics.Color.blue(textPaint.color)
+                val lum = (0.299 * r + 0.587 * g + 0.114 * b)
+                val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                    color = if (lum < 100.0) {
+                        android.graphics.Color.argb(205, 255, 255, 255)
+                    } else {
+                        android.graphics.Color.argb(190, 18, 18, 22)
+                    }
+                }
+                val radius = fontSizePx * 0.26f
+                canvas.drawRoundRect(
+                    android.graphics.RectF(0f, 0f, bitmapW.toFloat(), bitmapH.toFloat()),
+                    radius,
+                    radius,
+                    bgPaint
+                )
+            }
+
+            canvas.save()
+            canvas.translate(padX.toFloat(), padY.toFloat())
+            layout.draw(canvas)
+            canvas.restore()
+
+            val file = File(appContext.cacheDir, "cutit_text_ov_${UUID.randomUUID()}.png")
+            file.outputStream().use { out ->
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            }
+            bitmap.recycle()
+            file.takeIf { it.isFile && it.length() > 0L }
+        }.getOrNull()
+    }
+
+    private data class ResolvedOverlay(
+        val item: MediaOverlayItem,
+        val inputPath: String,
+        val scaleWidthPx: Int?
+    )
 
     private data class EngineClipSegment(
         val inputIndex: Int,

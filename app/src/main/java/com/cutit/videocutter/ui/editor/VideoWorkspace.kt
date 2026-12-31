@@ -1,6 +1,10 @@
 package com.cutit.videocutter.ui.editor
 
+import android.graphics.ColorMatrix
+import android.graphics.ColorMatrixColorFilter
+import android.graphics.RenderEffect
 import android.net.Uri
+import android.os.Build
 import android.view.TextureView
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
@@ -8,6 +12,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -79,6 +84,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -95,6 +101,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -104,13 +111,16 @@ import com.cutit.videocutter.data.media.FrameExtractor
 import com.cutit.videocutter.data.repository.EditorDraft
 import com.cutit.videocutter.data.repository.ExportHistoryItem
 import com.cutit.videocutter.data.repository.VideoMetadataRepository
+import com.cutit.videocutter.domain.model.AudioTimelineSegment
 import com.cutit.videocutter.domain.model.CanvasAspectRatio
 import com.cutit.videocutter.domain.model.CropRect
 import com.cutit.videocutter.domain.model.ExternalAudioMode
 import com.cutit.videocutter.domain.model.ExternalAudioTrack
+import com.cutit.videocutter.domain.model.MergeTransition
 import com.cutit.videocutter.domain.model.OutputContainer
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.VideoMetadata
+import com.cutit.videocutter.domain.model.buildAdjustmentColorMatrixValues
 import com.cutit.videocutter.domain.timecode.Timecode
 import com.cutit.videocutter.media.metadata.VideoThumbnail
 import com.cutit.videocutter.ui.components.ClipRangeControl
@@ -166,6 +176,9 @@ fun VideoWorkspace(
     var showExportSheet by rememberSaveable { mutableStateOf(false) }
     var isSavingFrame by remember { mutableStateOf(false) }
     var dismissedCompletedWorkId by rememberSaveable { mutableStateOf<String?>(null) }
+    var isComparingOriginal by remember { mutableStateOf(false) }
+    var audioSegmentPreviewId by remember(videoUri) { mutableStateOf<String?>(null) }
+    val pendingAudioSeeks = remember(videoUri) { mutableStateMapOf<String, Long>() }
     val workspaceScrollState = rememberScrollState()
     val exportSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val exportSheetScrollState = rememberScrollState()
@@ -189,6 +202,7 @@ fun VideoWorkspace(
         editorState.isReversed,
         editorState.audioSegments,
         editorState.extraClips,
+        editorState.overlays,
         editorState.originalAudioVolumeRatio,
         exportState.rotationDegrees
     ) {
@@ -244,7 +258,19 @@ fun VideoWorkspace(
         }
     }
 
-    val bgmPlayer = remember { ExoPlayer.Builder(context).build() }
+    val bgmPlayer = remember {
+        ExoPlayer.Builder(context).build().apply {
+            addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (playbackState == Player.STATE_READY) {
+                        pendingAudioSeeks.remove("__primary__")?.let { target ->
+                            seekTo(target)
+                        }
+                    }
+                }
+            })
+        }
+    }
     val additionalAudioPlayers = remember { mutableStateMapOf<String, ExoPlayer>() }
 
     val extraDurationTotalMs = editorState.extraClips.sumOf { it.editedDurationMs }
@@ -345,6 +371,31 @@ fun VideoWorkspace(
     val currentEditorState by rememberUpdatedState(editorState)
     val currentKeptSegments by rememberUpdatedState(keptSegments)
 
+    fun audioPlayerKey(segmentId: String): String =
+        if (segmentId == currentEditorState.audioSegments.firstOrNull()?.id) "__primary__" else segmentId
+
+    fun audioPlayerForSegment(segmentId: String): ExoPlayer? =
+        if (segmentId == currentEditorState.audioSegments.firstOrNull()?.id) bgmPlayer else additionalAudioPlayers[segmentId]
+
+    fun seekAudioPlayerSafely(playerKey: String, audioPlayer: ExoPlayer, targetMs: Long) {
+        val safeTarget = targetMs.coerceAtLeast(0L)
+        if (audioPlayer.playbackState == Player.STATE_READY) {
+            pendingAudioSeeks.remove(playerKey)
+            audioPlayer.seekTo(safeTarget)
+        } else {
+            pendingAudioSeeks[playerKey] = safeTarget
+            audioPlayer.seekTo(safeTarget)
+        }
+    }
+
+    fun computeFadeGain(elapsedMs: Long, remainingMs: Long, fadeInSec: Float, fadeOutSec: Float): Float {
+        val fadeInMs = (fadeInSec * 1_000f).coerceAtLeast(0f)
+        val fadeOutMs = (fadeOutSec * 1_000f).coerceAtLeast(0f)
+        val inFactor = if (fadeInMs > 1f) (elapsedMs / fadeInMs).coerceIn(0f, 1f) else 1f
+        val outFactor = if (fadeOutMs > 1f) (remainingMs / fadeOutMs).coerceIn(0f, 1f) else 1f
+        return minOf(inFactor, outFactor)
+    }
+
     fun externalAudioSourcePosition(track: ExternalAudioTrack, videoPositionMs: Long): Long? {
         val state = currentEditorState
         var outputPositionMs = 0L
@@ -405,20 +456,33 @@ fun VideoWorkspace(
         if (activeSegments.isNotEmpty()) {
             val activeIds = activeSegments.mapTo(mutableSetOf()) { it.id }
             activeSegments.forEach { segment ->
-                val segmentPlayer = if (segment.id == state.audioSegments.firstOrNull()?.id) {
-                    bgmPlayer
-                } else additionalAudioPlayers[segment.id]
+                val pKey = audioPlayerKey(segment.id)
+                val segmentPlayer = audioPlayerForSegment(segment.id)
                 if (segmentPlayer != null) {
-                    val targetMs = segment.sourceStartMs + (outputPositionMs!! - segment.timelineStartMs)
+                    val elapsedInSegmentMs = (outputPositionMs!! - segment.timelineStartMs).coerceAtLeast(0L)
+                    val effectiveSourceEndMs = segment.sourceEndMs.takeIf { it > segment.sourceStartMs }
+                        ?: segment.mediaDurationMs.takeIf { it > segment.sourceStartMs }
+                        ?: segmentPlayer.duration.takeIf { it > segment.sourceStartMs }
+                        ?: (segment.sourceStartMs + elapsedInSegmentMs + 10_000L)
+                    val targetMs = (segment.sourceStartMs + elapsedInSegmentMs).coerceIn(segment.sourceStartMs, effectiveSourceEndMs)
+                    val remainingInSegmentMs = (effectiveSourceEndMs - targetMs).coerceAtLeast(0L)
                     val expectedUri = Uri.parse(segment.uri)
                     if (segmentPlayer.currentMediaItem?.localConfiguration?.uri != expectedUri) {
                         segmentPlayer.setMediaItem(MediaItem.fromUri(expectedUri))
                         segmentPlayer.prepare()
-                        segmentPlayer.seekTo(targetMs)
-                    } else if (abs(segmentPlayer.currentPosition - targetMs) > 500L) {
+                        seekAudioPlayerSafely(pKey, segmentPlayer, targetMs)
+                    } else if (segmentPlayer.playbackState != Player.STATE_READY) {
+                        seekAudioPlayerSafely(pKey, segmentPlayer, targetMs)
+                    } else if (abs(segmentPlayer.currentPosition - targetMs) > 250L) {
                         segmentPlayer.seekTo(targetMs)
                     }
-                    segmentPlayer.volume = if (state.isMutedPreview) 0f else segment.volumeRatio
+                    val fadeGain = computeFadeGain(
+                        elapsedMs = elapsedInSegmentMs,
+                        remainingMs = remainingInSegmentMs,
+                        fadeInSec = segment.fadeInSeconds,
+                        fadeOutSec = segment.fadeOutSeconds
+                    )
+                    segmentPlayer.volume = if (state.isMutedPreview) 0f else (segment.volumeRatio * fadeGain).coerceIn(0f, 2f)
                     if (startPlayback) segmentPlayer.play() else segmentPlayer.pause()
                 }
             }
@@ -586,11 +650,92 @@ fun VideoWorkspace(
         }
         additionalSegments.forEach { segment ->
             if (segment.id !in additionalAudioPlayers) {
-                additionalAudioPlayers[segment.id] = ExoPlayer.Builder(context).build().apply {
+                val segId = segment.id
+                additionalAudioPlayers[segId] = ExoPlayer.Builder(context).build().apply {
+                    addListener(object : Player.Listener {
+                        override fun onPlaybackStateChanged(playbackState: Int) {
+                            if (playbackState == Player.STATE_READY) {
+                                pendingAudioSeeks.remove(segId)?.let { target ->
+                                    seekTo(target)
+                                }
+                            }
+                        }
+                    })
                     setMediaItem(MediaItem.fromUri(Uri.parse(segment.uri)))
                     prepare()
                 }
             }
+        }
+    }
+
+    // Immediately seek audio players when the user adjusts sourceStartMs / sourceEndMs, even while paused.
+    LaunchedEffect(editorState.audioSegments.map { Triple(it.id, it.sourceStartMs, it.sourceEndMs) }) {
+        val state = currentEditorState
+        if (audioSegmentPreviewId != null && state.audioSegments.none { it.id == audioSegmentPreviewId }) {
+            audioSegmentPreviewId = null
+        }
+        if (isPlaying || audioSegmentPreviewId != null) return@LaunchedEffect
+        val outputPos = outputTimelinePosition(timelinePositionMs()) ?: 0L
+        state.audioSegments.forEach { seg ->
+            val audioPlayer = audioPlayerForSegment(seg.id) ?: return@forEach
+            val pKey = audioPlayerKey(seg.id)
+            val elapsed = (outputPos - seg.timelineStartMs).coerceAtLeast(0L)
+            val desired = (seg.sourceStartMs + elapsed).coerceIn(seg.sourceStartMs, seg.sourceEndMs.coerceAtLeast(seg.sourceStartMs))
+            seekAudioPlayerSafely(pKey, audioPlayer, desired)
+        }
+    }
+
+    // Dedicated audition loop for previewing a selected audio segment from sourceStartMs..sourceEndMs.
+    LaunchedEffect(audioSegmentPreviewId) {
+        val previewId = audioSegmentPreviewId ?: return@LaunchedEffect
+        val initialSeg = currentEditorState.audioSegments.firstOrNull { it.id == previewId }
+        if (initialSeg == null) {
+            audioSegmentPreviewId = null
+            return@LaunchedEffect
+        }
+        player.pause()
+        val pKey = audioPlayerKey(previewId)
+        val segPlayer = audioPlayerForSegment(previewId)
+        if (segPlayer == null) {
+            audioSegmentPreviewId = null
+            return@LaunchedEffect
+        }
+        if (segPlayer !== bgmPlayer) bgmPlayer.pause()
+        additionalAudioPlayers.forEach { (id, other) -> if (id != previewId) other.pause() }
+
+        val expectedUri = Uri.parse(initialSeg.uri)
+        if (segPlayer.currentMediaItem?.localConfiguration?.uri != expectedUri) {
+            segPlayer.setMediaItem(MediaItem.fromUri(expectedUri))
+            segPlayer.prepare()
+        }
+        seekAudioPlayerSafely(pKey, segPlayer, initialSeg.sourceStartMs)
+        segPlayer.play()
+
+        try {
+            while (audioSegmentPreviewId == previewId) {
+                val seg = currentEditorState.audioSegments.firstOrNull { it.id == previewId } ?: break
+                val endMs = seg.sourceEndMs.takeIf { it > seg.sourceStartMs }
+                    ?: seg.mediaDurationMs.takeIf { it > seg.sourceStartMs }
+                    ?: segPlayer.duration.takeIf { it > seg.sourceStartMs }
+                    ?: Long.MAX_VALUE
+                val cur = segPlayer.currentPosition.coerceAtLeast(seg.sourceStartMs)
+                val fadeGain = computeFadeGain(
+                    elapsedMs = (cur - seg.sourceStartMs).coerceAtLeast(0L),
+                    remainingMs = if (endMs == Long.MAX_VALUE) Long.MAX_VALUE else (endMs - cur).coerceAtLeast(0L),
+                    fadeInSec = seg.fadeInSeconds,
+                    fadeOutSec = seg.fadeOutSeconds
+                )
+                segPlayer.volume = if (currentEditorState.isMutedPreview) 0f else (seg.volumeRatio * fadeGain).coerceIn(0f, 2f)
+                if (segPlayer.playbackState == Player.STATE_ENDED ||
+                    (segPlayer.playbackState == Player.STATE_READY && segPlayer.currentPosition >= endMs - 40L)
+                ) {
+                    break
+                }
+                delay(60L)
+            }
+        } finally {
+            segPlayer.pause()
+            if (audioSegmentPreviewId == previewId) audioSegmentPreviewId = null
         }
     }
 
@@ -629,8 +774,10 @@ fun VideoWorkspace(
     }
 
     LaunchedEffect(isPlaying, editorState.externalAudio, editorState.audioSegments) {
-        if (isPlaying) syncExternalAudioAt(timelinePositionMs(), startPlayback = true)
-        else {
+        if (isPlaying) {
+            audioSegmentPreviewId = null
+            syncExternalAudioAt(timelinePositionMs(), startPlayback = true)
+        } else if (audioSegmentPreviewId == null) {
             bgmPlayer.pause()
             additionalAudioPlayers.values.forEach { it.pause() }
         }
@@ -758,24 +905,32 @@ fun VideoWorkspace(
 
     val forcedReencodeReason = remember(
         editorState.extraClips,
+        editorState.mergeTransition,
         editorState.audioSegments,
         editorState.cropRect,
         editorState.canvasAspectRatio,
         editorState.adjustments,
         editorState.exportPlaybackSpeed,
         editorState.isReversed,
+        editorState.overlays,
         exportState.selectedContainer,
-        exportState.resolutionPreset
+        exportState.resolutionPreset,
+        exportState.normalizeAudio,
+        exportState.targetSizeMb
     ) {
         buildList {
             if (exportState.selectedContainer?.isAnimatedImage == true) add("GIF")
             if (editorState.extraClips.isNotEmpty()) add("Merge")
+            if (editorState.extraClips.isNotEmpty() && editorState.mergeTransition == MergeTransition.CROSSFADE) add("Crossfade")
             if (editorState.audioSegments.isNotEmpty()) add("Background audio")
             if (editorState.cropRect?.isDefault == false) add("Crop")
             if (editorState.canvasAspectRatio != CanvasAspectRatio.ORIGINAL) add("Canvas blur")
             if (!editorState.adjustments.isDefault) add("Adjustments")
+            if (editorState.overlays.any { it.isValid }) add("Overlay")
             if (editorState.exportPlaybackSpeed != 1f) add("Speed")
             if (editorState.isReversed) add("Reverse")
+            if (exportState.normalizeAudio) add("Loudness normalize")
+            if (exportState.targetSizeMb != null) add("Target size")
             if (exportState.resolutionPreset != com.cutit.videocutter.domain.model.ResolutionPreset.ORIGINAL) add(exportState.resolutionPreset.label)
         }.joinToString(", ").takeIf { it.isNotBlank() }
     }
@@ -785,10 +940,31 @@ fun VideoWorkspace(
         ?.takeIf { it.workId != dismissedCompletedWorkId && it.status == ExportHistoryItem.STATUS_COMPLETE }
 
     val previewBlock: @Composable (Modifier) -> Unit = { boxModifier ->
+        val hasVisualEdits = !editorState.adjustments.isDefault ||
+            editorState.canvasAspectRatio != CanvasAspectRatio.ORIGINAL ||
+            editorState.cropRect?.isDefault == false ||
+            editorState.overlays.isNotEmpty()
+        val hasColorAdjust = abs(editorState.adjustments.brightness) >= 0.005f ||
+            abs(editorState.adjustments.contrast - 1f) >= 0.005f ||
+            abs(editorState.adjustments.saturation - 1f) >= 0.005f
+
         Box(
             modifier = boxModifier
                 .clip(RoundedCornerShape(16.dp))
-                .background(CutItMediaBackdrop),
+                .background(CutItMediaBackdrop)
+                .then(
+                    if (meta?.isAudioOnly != true && hasVisualEdits) {
+                        Modifier.pointerInput(Unit) {
+                            detectTapGestures(
+                                onPress = {
+                                    isComparingOriginal = true
+                                    tryAwaitRelease()
+                                    isComparingOriginal = false
+                                }
+                            )
+                        }
+                    } else Modifier
+                ),
             contentAlignment = Alignment.Center
         ) {
             if (meta != null && (meta.isAudioOnly || meta.artworkBitmap != null)) {
@@ -825,62 +1001,144 @@ fun VideoWorkspace(
                 }
             } else {
                 val adj = editorState.adjustments
+                val canvasTargetAspect = if (!isComparingOriginal) editorState.canvasAspectRatio.ratio else null
+                val blurBackdropBitmap = remember(timelineThumbnails, activeClipIndex) {
+                    timelineThumbnails.getOrNull(timelineThumbnails.size / 2)?.bitmap
+                        ?: timelineThumbnails.firstOrNull()?.bitmap
+                }
+                val activeRenderAspect = canvasTargetAspect ?: rotatedContainerAspect
+                val activeCrop = if (isComparingOriginal) CropRect() else previewCrop
+                val activeFlipX = if (!isComparingOriginal && adj.flipHorizontal) -1f else 1f
+                val activeFlipY = if (!isComparingOriginal && adj.flipVertical) -1f else 1f
+
                 Box(
                     modifier = Modifier
-                        .aspectRatio(rotatedContainerAspect, matchHeightConstraintsFirst = true)
-                        .fillMaxSize(),
+                        .aspectRatio(activeRenderAspect, matchHeightConstraintsFirst = true)
+                        .fillMaxSize()
+                        .clip(RoundedCornerShape(12.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        val isQuarterTurn = userRotation == 90 || userRotation == 270
-                        val sourceViewportWidth = if (isQuarterTurn) maxHeight else maxWidth
-                        val sourceViewportHeight = if (isQuarterTurn) maxWidth else maxHeight
-                        Box(
+                    if (canvasTargetAspect != null && blurBackdropBitmap != null) {
+                        Image(
+                            bitmap = blurBackdropBitmap.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .requiredSize(sourceViewportWidth, sourceViewportHeight)
-                                .graphicsLayer { rotationZ = userRotation.toFloat() },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AndroidView(
-                                modifier = Modifier.fillMaxSize().graphicsLayer {
-                                    val cropWidth = previewCrop.widthFrac
-                                    val cropHeight = previewCrop.heightFrac
-                                    val flipX = if (adj.flipHorizontal) -1f else 1f
-                                    val flipY = if (adj.flipVertical) -1f else 1f
-                                    scaleX = flipX / cropWidth
-                                    scaleY = flipY / cropHeight
-                                    translationX = size.width * (0.5f - (previewCrop.leftFrac + previewCrop.rightFrac) / 2f) / cropWidth
-                                    translationY = size.height * (0.5f - (previewCrop.topFrac + previewCrop.bottomFrac) / 2f) / cropHeight
-                                },
-                                factory = { viewContext ->
-                                    TextureView(viewContext).also { tv ->
-                                        previewTextureView = tv
-                                        tv.tag = player
-                                        player.setVideoTextureView(tv)
-                                    }
-                                },
-                                update = { tv ->
-                                    if (!isCroppingVisually && tv.tag !== player) {
-                                        tv.tag = player
-                                        player.setVideoTextureView(tv)
-                                    }
-                                },
-                                onRelease = { tv ->
-                                    tv.tag = null
-                                    if (previewTextureView === tv) previewTextureView = null
-                                    player.clearVideoTextureView(tv)
-                                }
+                                .fillMaxSize()
+                                .blur(22.dp)
+                                .graphicsLayer { alpha = 0.85f }
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .aspectRatio(
+                                rotatedContainerAspect,
+                                matchHeightConstraintsFirst = rotatedContainerAspect < activeRenderAspect
                             )
+                            .fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BoxWithConstraints(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            val isQuarterTurn = userRotation == 90 || userRotation == 270
+                            val sourceViewportWidth = if (isQuarterTurn) maxHeight else maxWidth
+                            val sourceViewportHeight = if (isQuarterTurn) maxWidth else maxHeight
+                            Box(
+                                modifier = Modifier
+                                    .requiredSize(sourceViewportWidth, sourceViewportHeight)
+                                    .graphicsLayer { rotationZ = userRotation.toFloat() },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AndroidView(
+                                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                                        val cropWidth = activeCrop.widthFrac
+                                        val cropHeight = activeCrop.heightFrac
+                                        scaleX = activeFlipX / cropWidth
+                                        scaleY = activeFlipY / cropHeight
+                                        translationX = size.width * (0.5f - (activeCrop.leftFrac + activeCrop.rightFrac) / 2f) / cropWidth
+                                        translationY = size.height * (0.5f - (activeCrop.topFrac + activeCrop.bottomFrac) / 2f) / cropHeight
+                                    },
+                                    factory = { viewContext ->
+                                        TextureView(viewContext).also { tv ->
+                                            previewTextureView = tv
+                                            tv.tag = player
+                                            player.setVideoTextureView(tv)
+                                        }
+                                    },
+                                    update = { tv ->
+                                        if (!isCroppingVisually && tv.tag !== player) {
+                                            tv.tag = player
+                                            player.setVideoTextureView(tv)
+                                        }
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            if (hasColorAdjust && !isComparingOriginal) {
+                                                val matrix = ColorMatrix(
+                                                    buildAdjustmentColorMatrixValues(
+                                                        brightness = adj.brightness,
+                                                        contrast = adj.contrast,
+                                                        saturation = adj.saturation
+                                                    )
+                                                )
+                                                tv.setRenderEffect(
+                                                    RenderEffect.createColorFilterEffect(
+                                                        ColorMatrixColorFilter(matrix)
+                                                    )
+                                                )
+                                            } else {
+                                                tv.setRenderEffect(null)
+                                            }
+                                        }
+                                    },
+                                    onRelease = { tv ->
+                                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                            tv.setRenderEffect(null)
+                                        }
+                                        tv.tag = null
+                                        if (previewTextureView === tv) previewTextureView = null
+                                        player.clearVideoTextureView(tv)
+                                    }
+                                )
+                            }
                         }
+                    }
+                    if (!isComparingOriginal && editorState.overlays.isNotEmpty()) {
+                        val currentPlayheadMs by editorViewModel.playheadMs.collectAsStateWithLifecycle()
+                        val outputPosMs = outputTimelinePosition(currentPlayheadMs) ?: 0L
+                        OverlayPreviewLayer(
+                            overlays = editorState.overlays,
+                            selectedOverlayId = editorState.selectedOverlayId,
+                            outputPositionMs = outputPosMs,
+                            totalDurationMs = editorState.exportedDurationMs,
+                            isOverlayTabOpen = selectedToolTab == 6,
+                            onSelect = { id -> editorViewModel.selectOverlay(id) },
+                            onGestureStart = { editorViewModel.recordUndoSnapshot() },
+                            onTransform = { id, dxFrac, dyFrac, zoom ->
+                                editorViewModel.updateOverlay(id) { item ->
+                                    item.copy(
+                                        centerXFrac = item.centerXFrac + dxFrac,
+                                        centerYFrac = item.centerYFrac + dyFrac,
+                                        widthFrac = item.widthFrac * zoom
+                                    )
+                                }
+                            }
+                        )
                     }
                 }
             }
 
-            // Subtle badge when color adjustments will be applied at export time.
-            val hasColorAdjust = abs(editorState.adjustments.brightness) >= 0.005f ||
-                abs(editorState.adjustments.contrast - 1f) >= 0.005f ||
-                abs(editorState.adjustments.saturation - 1f) >= 0.005f
-            if (hasColorAdjust && meta?.isAudioOnly != true) {
+            if (isComparingOriginal && meta?.isAudioOnly != true) {
+                Surface(
+                    modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primary
+                ) {
+                    Text(
+                        "Original",
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                }
+            } else if (hasColorAdjust && meta?.isAudioOnly != true && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                 Surface(
                     modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
                     shape = RoundedCornerShape(10.dp),
@@ -1055,7 +1313,18 @@ fun VideoWorkspace(
                     seekToPosition(target, exact = true)
                 },
                 selectedToolTab = selectedToolTab,
-                isAudioOnly = meta?.isAudioOnly == true
+                isAudioOnly = meta?.isAudioOnly == true,
+                metadataRepository = metadataRepository,
+                previewingSegmentId = audioSegmentPreviewId,
+                onTogglePreviewAudioSegment = { seg ->
+                    audioSegmentPreviewId = if (audioSegmentPreviewId == seg.id) null else seg.id
+                },
+                onSeekAudioSegment = { seg, targetMs ->
+                    val segPlayer = audioPlayerForSegment(seg.id)
+                    if (segPlayer != null) {
+                        seekAudioPlayerSafely(audioPlayerKey(seg.id), segPlayer, targetMs)
+                    }
+                }
             )
 
             if (selection != null && durationMs > 0L) {
@@ -1466,7 +1735,8 @@ fun VideoWorkspace(
                         if (editorState.exportPlaybackSpeed != 1f) "${String.format(Locale.ROOT, "%.2f", editorState.exportPlaybackSpeed)}× speed" else null,
                         if (editorState.audioSegments.isNotEmpty()) "Background audio" else null,
                         if (editorState.cropRect?.isDefault == false) "Crop" else null,
-                        if (!editorState.adjustments.isDefault) "Adjustments" else null
+                        if (!editorState.adjustments.isDefault) "Adjustments" else null,
+                        if (editorState.overlays.any { it.isValid }) "Overlay" else null
                     ).joinToString(" · ").ifBlank { null },
                     forcedReencode = forcedReencode,
                     forcedReencodeReason = forcedReencodeReason,

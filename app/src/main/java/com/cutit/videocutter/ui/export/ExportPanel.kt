@@ -29,11 +29,13 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -68,6 +70,12 @@ fun ExportPanel(
     modifier: Modifier = Modifier
 ) {
     var showAdvanced by rememberSaveable { mutableStateOf(false) }
+    var showTrackInfo by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(sourceMetadata?.title, sourceMetadata?.artist) {
+        if (sourceMetadata != null) {
+            viewModel.prefillTrackMetadata(sourceMetadata.title, sourceMetadata.artist)
+        }
+    }
     val compatible = state.compatibleContainers()
     val audioOnly = state.isAudioOnlySelected
     val isGif = state.isGifSelected
@@ -133,9 +141,11 @@ fun ExportPanel(
                     ) {
                         ExportPreset.entries.forEach { preset ->
                             val isSelected = when (preset) {
-                                ExportPreset.ORIGINAL -> !audioOnly && !isGif && state.resolutionPreset == ResolutionPreset.ORIGINAL && state.selectedMode == ExportMode.FAST_STREAM_COPY
-                                ExportPreset.WHATSAPP_480P -> state.resolutionPreset == ResolutionPreset.P480 && !isGif && !audioOnly
-                                ExportPreset.SOCIAL_720P -> state.resolutionPreset == ResolutionPreset.P720 && !isGif && !audioOnly
+                                ExportPreset.ORIGINAL -> !audioOnly && !isGif && state.targetSizeMb == null && state.resolutionPreset == ResolutionPreset.ORIGINAL && state.selectedMode == ExportMode.FAST_STREAM_COPY
+                                ExportPreset.WHATSAPP_16MB -> !audioOnly && !isGif && state.targetSizeMb == 16
+                                ExportPreset.WHATSAPP_480P -> state.targetSizeMb == null && state.resolutionPreset == ResolutionPreset.P480 && !isGif && !audioOnly
+                                ExportPreset.SOCIAL_720P -> state.targetSizeMb == null && state.resolutionPreset == ResolutionPreset.P720 && !isGif && !audioOnly
+                                ExportPreset.YOUTUBE_1080P -> state.targetSizeMb == null && state.resolutionPreset == ResolutionPreset.P1080 && state.normalizeAudio && !isGif && !audioOnly
                                 ExportPreset.AUDIO_MP3 -> state.selectedContainer == OutputContainer.MP3
                                 ExportPreset.GIF -> isGif
                             }
@@ -204,6 +214,22 @@ fun ExportPanel(
                             repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
                         }
                     }
+                    if (!isGif) {
+                        SettingsLabel("TARGET SIZE")
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(null to "Auto", 10 to "10 MB", 16 to "16 MB", 25 to "25 MB", 50 to "50 MB").forEach { (mb, label) ->
+                                FilterChip(
+                                    selected = state.targetSizeMb == mb,
+                                    enabled = !state.isExporting,
+                                    onClick = { viewModel.setTargetSizeMb(mb) },
+                                    label = { Text(label, maxLines = 1, softWrap = false) }
+                                )
+                            }
+                        }
+                    }
                 }
 
                 if (state.hasAvailableAudio && !isGif) {
@@ -223,12 +249,71 @@ fun ExportPanel(
                         FadeSlider("Fade in", state.fadeInSeconds, !state.isExporting, Modifier.weight(1f), viewModel::setFadeInSeconds)
                         FadeSlider("Fade out", state.fadeOutSeconds, !state.isExporting, Modifier.weight(1f), viewModel::setFadeOutSeconds)
                     }
-                    FilterChip(
-                        selected = state.isAudioMuted,
-                        onClick = viewModel::toggleMuteAudio,
-                        enabled = !state.isExporting,
-                        label = { Text(if (state.isAudioMuted) "Audio muted" else "Mute audio") }
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = state.isAudioMuted,
+                            onClick = viewModel::toggleMuteAudio,
+                            enabled = !state.isExporting,
+                            label = { Text(if (state.isAudioMuted) "Audio muted" else "Mute audio", maxLines = 1, softWrap = false) }
+                        )
+                        FilterChip(
+                            selected = state.normalizeAudio,
+                            onClick = viewModel::toggleNormalizeAudio,
+                            enabled = !state.isExporting && !state.isAudioMuted,
+                            label = { Text("Normalize loudness", maxLines = 1, softWrap = false) }
+                        )
+                    }
+                }
+
+                if (audioOnly && state.selectedContainer?.supportsEmbeddedArtwork == true) {
+                    Surface(
+                        modifier = Modifier.fillMaxWidth().clickable { showTrackInfo = !showTrackInfo },
+                        shape = RoundedCornerShape(14.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+                    ) {
+                        Row(
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Track info (Title / Artist / Album)", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                            Icon(
+                                if (showTrackInfo) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                    if (showTrackInfo) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = state.trackTitle,
+                                onValueChange = viewModel::setTrackTitle,
+                                label = { Text("Title") },
+                                singleLine = true,
+                                enabled = !state.isExporting,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = state.trackArtist,
+                                onValueChange = viewModel::setTrackArtist,
+                                label = { Text("Artist") },
+                                singleLine = true,
+                                enabled = !state.isExporting,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = state.trackAlbum,
+                                onValueChange = viewModel::setTrackAlbum,
+                                label = { Text("Album") },
+                                singleLine = true,
+                                enabled = !state.isExporting,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+                    }
                 }
 
                 if (!audioOnly) {

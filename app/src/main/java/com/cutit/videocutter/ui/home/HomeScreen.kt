@@ -315,7 +315,10 @@ fun HomeScreen(
                 extraInputUris = editorState.extraClips.map { it.uri },
                 audioSegments = editorState.audioSegments,
                 extraClips = editorState.extraClips,
-                originalAudioVolumeRatio = editorState.originalAudioVolumeRatio
+                originalAudioVolumeRatio = editorState.originalAudioVolumeRatio,
+                mergeTransition = editorState.mergeTransition,
+                transitionDurationMs = editorState.transitionDurationMs,
+                overlays = editorState.overlays
             )
         }
         pendingOutputName = null
@@ -381,7 +384,10 @@ fun HomeScreen(
                     extraInputUris = editorState.extraClips.map { it.uri },
                     audioSegments = editorState.audioSegments,
                     extraClips = editorState.extraClips,
-                    originalAudioVolumeRatio = editorState.originalAudioVolumeRatio
+                    originalAudioVolumeRatio = editorState.originalAudioVolumeRatio,
+                    mergeTransition = editorState.mergeTransition,
+                    transitionDurationMs = editorState.transitionDurationMs,
+                    overlays = editorState.overlays
                 )
             } else {
                 Toast.makeText(

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material.icons.rounded.Crop
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.PictureInPictureAlt
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Tune
@@ -306,7 +307,8 @@ fun EditorToolDock(editorState: EditorUiState, selectedToolTab: Int, onSelect: (
             "Audio",
             editorState.audioSegments.isNotEmpty() || editorState.externalAudio != null
         ),
-        Triple(Icons.Rounded.Layers, "Merge", editorState.extraClips.isNotEmpty())
+        Triple(Icons.Rounded.Layers, "Merge", editorState.extraClips.isNotEmpty()),
+        Triple(Icons.Rounded.PictureInPictureAlt, "Overlay", editorState.overlays.isNotEmpty())
     )
     val effectiveSelectedTab = if (selectedToolTab == -1) 0 else selectedToolTab
     Column(

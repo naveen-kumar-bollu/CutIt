@@ -364,4 +364,223 @@ class CutItUnitTest {
         assertEquals(androidx.compose.ui.text.font.FontFamily.Default, monoLabelsType.bodyMedium.fontFamily)
         assertEquals(com.cutit.videocutter.ui.theme.JetBrainsMonoFontFamily, monoLabelsType.labelMedium.fontFamily)
     }
+
+    @Test
+    fun filterPresetsAndTargetBitrateAndColorMatrixBehaveAsExpected() {
+        val vm = EditorViewModel()
+        vm.applyFilterPreset(com.cutit.videocutter.domain.model.VideoFilterPreset.BW)
+        assertTrue(com.cutit.videocutter.domain.model.VideoFilterPreset.BW.matches(vm.uiState.value.adjustments))
+        assertEquals(0f, vm.uiState.value.adjustments.saturation, 0.001f)
+
+        val bitrate16Mb60s = com.cutit.videocutter.domain.model.computeTargetVideoBitrateBps(
+            targetSizeMb = 16,
+            durationMs = 60_000L,
+            audioBitrateBps = 192_000L
+        )
+        assertTrue("Expected bitrate ~1.77 Mbps, got $bitrate16Mb60s", bitrate16Mb60s in 1_600_000L..1_950_000L)
+
+        val tinyBitrate = com.cutit.videocutter.domain.model.computeTargetVideoBitrateBps(targetSizeMb = 1, durationMs = 600_000L)
+        assertEquals(200_000L, tinyBitrate)
+
+        val identity = com.cutit.videocutter.domain.model.buildAdjustmentColorMatrixValues(0f, 1f, 1f)
+        assertEquals(20, identity.size)
+        assertEquals(1f, identity[0], 0.0001f)
+        assertEquals(1f, identity[6], 0.0001f)
+        assertEquals(1f, identity[12], 0.0001f)
+        assertEquals(0f, identity[4], 0.0001f)
+    }
+
+    @Test
+    fun exportWorkerJsonRoundTripsNormalizeTargetSizeTransitionAndMetadata() {
+        val request = com.cutit.videocutter.domain.model.ExportRequest(
+            inputUri = "content://media/video.mp4",
+            outputUri = "content://media/out.mp4",
+            selection = com.cutit.videocutter.domain.model.TrimSelection(0L, 15_000L),
+            outputContainer = OutputContainer.MP4,
+            mode = ExportMode.PRECISION,
+            selectedStreamIndexes = setOf(0, 1),
+            normalizeAudio = true,
+            targetSizeMb = 16,
+            mergeTransition = com.cutit.videocutter.domain.model.MergeTransition.CROSSFADE,
+            transitionDurationMs = 750L,
+            metadataOverrides = mapOf("title" to "My Track", "artist" to "Artist Name", "album" to "Album 1")
+        )
+        val json = com.cutit.videocutter.processing.ExportWorker.serializeRequestJson(request)
+        val parsed = com.cutit.videocutter.processing.ExportWorker.parseRequestJson(json)
+        assertTrue(parsed.normalizeAudio)
+        assertEquals(16, parsed.targetSizeMb)
+        assertEquals(com.cutit.videocutter.domain.model.MergeTransition.CROSSFADE, parsed.mergeTransition)
+        assertEquals(750L, parsed.transitionDurationMs)
+        assertEquals("My Track", parsed.metadataOverrides["title"])
+        assertEquals("Artist Name", parsed.metadataOverrides["artist"])
+        assertEquals("Album 1", parsed.metadataOverrides["album"])
+    }
+
+    @Test
+    fun trimAudioSegmentUpdatesLegacyExternalAudioAndSyncsRange() {
+        val vm = EditorViewModel()
+        vm.setDuration(60_000L)
+        vm.setExternalAudio(
+            com.cutit.videocutter.domain.model.ExternalAudioTrack(
+                uri = "content://audio/song.mp3",
+                displayName = "Song",
+                durationMs = 240_000L,
+                startMs = 0L,
+                endMs = 240_000L
+            )
+        )
+        val segId = vm.uiState.value.audioSegments.first().id
+        vm.trimAudioSegment(segId, 75_000L, 134_000L)
+
+        val seg = vm.uiState.value.audioSegments.first()
+        assertEquals(75_000L, seg.sourceStartMs)
+        assertEquals(134_000L, seg.sourceEndMs)
+        assertEquals(75_000L, vm.uiState.value.externalAudio?.startMs)
+        assertEquals(134_000L, vm.uiState.value.externalAudio?.endMs)
+    }
+
+    @Test
+    fun mediaOverlayItemVisibilityAndValidationWork() {
+        val fullLogo = com.cutit.videocutter.domain.model.MediaOverlayItem(
+            type = com.cutit.videocutter.domain.model.OverlayType.IMAGE,
+            imageUri = "/data/user/0/app/files/overlay-assets/logo.png",
+            startMs = 0L,
+            endMs = 0L
+        )
+        assertTrue(fullLogo.isValid)
+        assertEquals(30_000L, fullLogo.effectiveEndMs(30_000L))
+        assertTrue(fullLogo.isVisibleAt(0L, 30_000L))
+        assertTrue(fullLogo.isVisibleAt(15_000L, 30_000L))
+        assertTrue(fullLogo.isVisibleAt(30_000L, 30_000L))
+
+        val blankLogo = fullLogo.copy(imageUri = "  ")
+        assertFalse(blankLogo.isValid)
+
+        val timedText = com.cutit.videocutter.domain.model.MediaOverlayItem(
+            type = com.cutit.videocutter.domain.model.OverlayType.TEXT,
+            text = "Hello",
+            startMs = 2_000L,
+            endMs = 8_000L
+        )
+        assertTrue(timedText.isValid)
+        assertEquals(8_000L, timedText.effectiveEndMs(30_000L))
+        assertFalse(timedText.isVisibleAt(1_999L, 30_000L))
+        assertTrue(timedText.isVisibleAt(2_000L, 30_000L))
+        assertTrue(timedText.isVisibleAt(8_000L, 30_000L))
+        assertFalse(timedText.isVisibleAt(8_001L, 30_000L))
+
+        assertFalse(timedText.copy(text = "   ").isValid)
+    }
+
+    @Test
+    fun editorOverlayCrudClampingAndUndoRedoWork() {
+        val vm = EditorViewModel()
+        vm.setDuration(20_000L)
+
+        val logo = com.cutit.videocutter.domain.model.MediaOverlayItem(
+            type = com.cutit.videocutter.domain.model.OverlayType.IMAGE,
+            imageUri = "/tmp/logo.png",
+            displayName = "Logo"
+        )
+        vm.addOverlay(logo)
+        assertEquals(1, vm.uiState.value.overlays.size)
+        assertEquals(logo.id, vm.uiState.value.selectedOverlayId)
+        assertTrue(vm.uiState.value.hasEdits)
+
+        // Clamping bounds on update
+        vm.updateOverlay(logo.id, recordUndo = true) {
+            it.copy(centerXFrac = 2.0f, centerYFrac = -1.0f, widthFrac = 5.0f, opacity = 0.01f, startMs = 5_000L, endMs = 5_050L)
+        }
+        val clamped = vm.uiState.value.overlays.first()
+        assertEquals(0.95f, clamped.centerXFrac, 0.001f)
+        assertEquals(0.05f, clamped.centerYFrac, 0.001f)
+        assertEquals(0.90f, clamped.widthFrac, 0.001f)
+        assertEquals(0.10f, clamped.opacity, 0.001f)
+        assertEquals(5_200L, clamped.endMs)
+
+        vm.undo()
+        assertEquals(0.5f, vm.uiState.value.overlays.first().centerXFrac, 0.001f)
+
+        val text = com.cutit.videocutter.domain.model.MediaOverlayItem(
+            type = com.cutit.videocutter.domain.model.OverlayType.TEXT,
+            text = "Title"
+        )
+        vm.addOverlay(text)
+        assertEquals(2, vm.uiState.value.overlays.size)
+        assertEquals(text.id, vm.uiState.value.selectedOverlayId)
+
+        vm.removeOverlay(text.id)
+        assertEquals(1, vm.uiState.value.overlays.size)
+        assertEquals(logo.id, vm.uiState.value.selectedOverlayId)
+
+        vm.clearOverlays()
+        assertTrue(vm.uiState.value.overlays.isEmpty())
+        assertNull(vm.uiState.value.selectedOverlayId)
+    }
+
+    @Test
+    fun exportWorkerJsonRoundTripsOverlays() {
+        val imageOverlay = com.cutit.videocutter.domain.model.MediaOverlayItem(
+            id = "ov-img",
+            type = com.cutit.videocutter.domain.model.OverlayType.IMAGE,
+            imageUri = "/files/overlay-assets/ov_1.png",
+            displayName = "Brand Logo",
+            centerXFrac = 0.82f,
+            centerYFrac = 0.16f,
+            widthFrac = 0.18f,
+            opacity = 0.85f,
+            startMs = 500L,
+            endMs = 9_500L
+        )
+        val textOverlay = com.cutit.videocutter.domain.model.MediaOverlayItem(
+            id = "ov-txt",
+            type = com.cutit.videocutter.domain.model.OverlayType.TEXT,
+            displayName = "Caption",
+            text = "Line 1\nLine 2",
+            textColorHex = 0xFFFFD60AL,
+            textStyle = com.cutit.videocutter.domain.model.OverlayTextStyle.BOXED,
+            centerXFrac = 0.50f,
+            centerYFrac = 0.80f,
+            widthFrac = 0.34f,
+            opacity = 0.95f,
+            startMs = 0L,
+            endMs = 0L
+        )
+        val request = com.cutit.videocutter.domain.model.ExportRequest(
+            inputUri = "content://media/video.mp4",
+            outputUri = "content://media/out.mp4",
+            selection = com.cutit.videocutter.domain.model.TrimSelection(0L, 12_000L),
+            outputContainer = OutputContainer.MP4,
+            mode = ExportMode.PRECISION,
+            selectedStreamIndexes = setOf(0, 1),
+            overlays = listOf(imageOverlay, textOverlay)
+        )
+        val json = com.cutit.videocutter.processing.ExportWorker.serializeRequestJson(request)
+        val parsed = com.cutit.videocutter.processing.ExportWorker.parseRequestJson(json)
+        assertEquals(2, parsed.overlays.size)
+
+        val pImg = parsed.overlays[0]
+        assertEquals("ov-img", pImg.id)
+        assertEquals(com.cutit.videocutter.domain.model.OverlayType.IMAGE, pImg.type)
+        assertEquals("/files/overlay-assets/ov_1.png", pImg.imageUri)
+        assertEquals(0.82f, pImg.centerXFrac, 0.001f)
+        assertEquals(0.16f, pImg.centerYFrac, 0.001f)
+        assertEquals(0.18f, pImg.widthFrac, 0.001f)
+        assertEquals(0.85f, pImg.opacity, 0.001f)
+        assertEquals(500L, pImg.startMs)
+        assertEquals(9_500L, pImg.endMs)
+
+        val pTxt = parsed.overlays[1]
+        assertEquals("ov-txt", pTxt.id)
+        assertEquals(com.cutit.videocutter.domain.model.OverlayType.TEXT, pTxt.type)
+        assertEquals("Line 1\nLine 2", pTxt.text)
+        assertEquals(0xFFFFD60AL, pTxt.textColorHex)
+        assertEquals(com.cutit.videocutter.domain.model.OverlayTextStyle.BOXED, pTxt.textStyle)
+        assertEquals(0.50f, pTxt.centerXFrac, 0.001f)
+        assertEquals(0.80f, pTxt.centerYFrac, 0.001f)
+        assertEquals(0.34f, pTxt.widthFrac, 0.001f)
+        assertEquals(0.95f, pTxt.opacity, 0.001f)
+    }
 }
+
+

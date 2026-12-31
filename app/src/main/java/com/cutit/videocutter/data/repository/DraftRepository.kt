@@ -7,6 +7,9 @@ import com.cutit.videocutter.domain.model.CropAspectRatio
 import com.cutit.videocutter.domain.model.CropRect
 import com.cutit.videocutter.domain.model.ExternalAudioMode
 import com.cutit.videocutter.domain.model.ExtraClipItem
+import com.cutit.videocutter.domain.model.MediaOverlayItem
+import com.cutit.videocutter.domain.model.OverlayTextStyle
+import com.cutit.videocutter.domain.model.OverlayType
 import com.cutit.videocutter.domain.model.TrimMode
 import com.cutit.videocutter.domain.model.TrimSelection
 import com.cutit.videocutter.domain.model.VideoAdjustments
@@ -34,6 +37,7 @@ data class EditorDraft(
     val audioSegments: List<AudioTimelineSegment> = emptyList(),
     val extraClips: List<ExtraClipItem> = emptyList(),
     val originalAudioVolumeRatio: Float = 1f,
+    val overlays: List<MediaOverlayItem> = emptyList(),
     val updatedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -122,6 +126,25 @@ class DraftRepository(context: Context) {
                 })
             }
         })
+        put("overlays", JSONArray().apply {
+            overlays.forEach { ov ->
+                put(JSONObject().apply {
+                    put("id", ov.id)
+                    put("type", ov.type.name)
+                    if (ov.imageUri != null) put("uri", ov.imageUri)
+                    put("name", ov.displayName)
+                    put("text", ov.text)
+                    put("color", ov.textColorHex)
+                    put("style", ov.textStyle.name)
+                    put("cx", ov.centerXFrac.toDouble())
+                    put("cy", ov.centerYFrac.toDouble())
+                    put("wf", ov.widthFrac.toDouble())
+                    put("op", ov.opacity.toDouble())
+                    put("s", ov.startMs)
+                    put("e", ov.endMs)
+                })
+            }
+        })
     }
 
     companion object {
@@ -187,6 +210,27 @@ class DraftRepository(context: Context) {
                         cropRect = parseCrop(c.optJSONObject("crop"))
                     )
                 }
+                val overlaysArr = obj.optJSONArray("overlays") ?: JSONArray()
+                val overlays = List(overlaysArr.length()) { i ->
+                    val o = overlaysArr.getJSONObject(i)
+                    val type = runCatching { OverlayType.valueOf(o.optString("type")) }.getOrDefault(OverlayType.TEXT)
+                    MediaOverlayItem(
+                        id = o.optString("id").ifBlank { java.util.UUID.randomUUID().toString() },
+                        type = type,
+                        imageUri = o.optString("uri").takeIf(String::isNotBlank),
+                        displayName = o.optString("name", if (type == OverlayType.IMAGE) "Logo" else "Text"),
+                        text = o.optString("text", ""),
+                        textColorHex = o.optLong("color", 0xFFFFFFFFL),
+                        textStyle = runCatching { OverlayTextStyle.valueOf(o.optString("style")) }
+                            .getOrDefault(OverlayTextStyle.SHADOW),
+                        centerXFrac = o.optDouble("cx", 0.5).toFloat().coerceIn(0.05f, 0.95f),
+                        centerYFrac = o.optDouble("cy", 0.5).toFloat().coerceIn(0.05f, 0.95f),
+                        widthFrac = o.optDouble("wf", if (type == OverlayType.IMAGE) 0.24 else 0.30).toFloat().coerceIn(0.06f, 0.90f),
+                        opacity = o.optDouble("op", 1.0).toFloat().coerceIn(0.1f, 1.0f),
+                        startMs = o.optLong("s", 0L).coerceAtLeast(0L),
+                        endMs = o.optLong("e", 0L).coerceAtLeast(0L)
+                    )
+                }
                 EditorDraft(
                     sourceUri = sourceUri,
                     displayName = obj.optString("displayName").takeIf(String::isNotBlank),
@@ -210,6 +254,7 @@ class DraftRepository(context: Context) {
                     audioSegments = audioSegs,
                     extraClips = extraClips,
                     originalAudioVolumeRatio = obj.optDouble("origAudioVol", 1.0).toFloat(),
+                    overlays = overlays,
                     updatedAtMs = obj.optLong("updatedAtMs", System.currentTimeMillis())
                 )
             }.getOrNull()
