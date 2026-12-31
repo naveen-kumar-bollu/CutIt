@@ -76,9 +76,26 @@ class CutItUnitTest {
     fun editorCutOutMiddleComputesRemainingDurationAndZooms() {
         val vm = EditorViewModel()
         vm.setDuration(100_000L)
+
+        // Entering Cut out starts in draft mode without auto-creating a cut.
+        vm.setTrimMode(TrimMode.REMOVE_SELECTION)
+        assertTrue(vm.uiState.value.cuts.isEmpty())
+        assertEquals(100_000L, vm.uiState.value.exportedDurationMs)
+
+        // Returning to Keep without committing leaves the clip completely intact.
+        vm.setTrimMode(TrimMode.KEEP_SELECTION)
+        assertTrue(vm.uiState.value.cuts.isEmpty())
+        assertEquals(100_000L, vm.uiState.value.exportedDurationMs)
+
+        // Dragging handles in draft mode does not remove anything until committed.
         vm.setTrimMode(TrimMode.REMOVE_SELECTION)
         vm.setStart(20_000L)
         vm.setEnd(50_000L)
+        assertTrue(vm.uiState.value.cuts.isEmpty())
+        assertEquals(100_000L, vm.uiState.value.exportedDurationMs)
+
+        assertTrue(vm.commitPendingCut())
+        assertEquals(1, vm.uiState.value.cuts.size)
         assertEquals(70_000L, vm.uiState.value.exportedDurationMs)
 
         vm.resetSelection()

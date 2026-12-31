@@ -69,12 +69,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -106,6 +108,7 @@ fun VideoEditingTools(
     onOpenVisualCrop: () -> Unit,
     onJumpToClip: (Int) -> Unit,
     selectedToolTab: Int,
+    isAudioOnly: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (selectedToolTab !in 1..5) return
@@ -114,20 +117,19 @@ fun VideoEditingTools(
         shape = RoundedCornerShape(18.dp),
         border = BorderStroke(
             1.dp,
-            if (selectedToolTab in 4..5) MaterialTheme.colorScheme.primary.copy(alpha = 0.48f)
-            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+            MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
         ),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             when (selectedToolTab) {
                 1 -> CropAndCanvasPanel(editorState, viewModel, onOpenVisualCrop)
                 2 -> AdjustmentsPanel(editorState, viewModel)
                 3 -> SpeedAndReversePanel(editorState, viewModel)
-                4 -> AudioAndBgmPanel(editorState, viewModel)
+                4 -> AudioAndBgmPanel(editorState, viewModel, isAudioOnly = isAudioOnly)
                 5 -> MultiClipMergePanel(
                     editorState = editorState,
                     primaryClipName = primaryClipName,
@@ -136,7 +138,8 @@ fun VideoEditingTools(
                     onRemovePrimaryClip = onRemovePrimaryClip,
                     onReorderClip = onReorderClip,
                     onEditClipCrop = onEditClipCrop,
-                    onJumpToClip = onJumpToClip
+                    onJumpToClip = onJumpToClip,
+                    isAudioOnly = isAudioOnly
                 )
             }
         }
@@ -337,59 +340,86 @@ private fun SpeedAndReversePanel(
         val speeds = listOf(0.25f, 0.5f, 1f, 1.5f, 2f)
         val speedIndex = speeds.indices.minBy { abs(speeds[it] - editorState.exportPlaybackSpeed) }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Playback Speed", modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-            Surface(shape = RoundedCornerShape(10.dp), color = accent, modifier = Modifier.padding(start = 8.dp)) {
+            Text(
+                "Playback Speed",
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Surface(shape = RoundedCornerShape(10.dp), color = accent) {
                 Text(
                     "${speeds[speedIndex]}x",
-                    Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                     color = MaterialTheme.colorScheme.onPrimary,
-                    style = MaterialTheme.typography.labelMedium
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                 )
             }
         }
-        Slider(
-            value = speedIndex.toFloat(),
-            onValueChange = { viewModel.setExportPlaybackSpeed(speeds[it.roundToInt().coerceIn(speeds.indices)]) },
-            valueRange = 0f..(speeds.lastIndex).toFloat(),
-            steps = speeds.size - 2,
-            colors = SliderDefaults.colors(
-                thumbColor = accent,
-                activeTrackColor = accent,
-                inactiveTrackColor = trackInactive
-            ),
-            thumb = {
-                Box(modifier = Modifier.size(16.dp).background(accent, shape = CircleShape))
-            },
-            track = { sliderState ->
-                SliderDefaults.Track(
-                    sliderState = sliderState,
-                    modifier = Modifier.height(4.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = accent,
-                        activeTrackColor = accent,
-                        inactiveTrackColor = trackInactive
-                    ),
-                    drawStopIndicator = null
-                )
-            }
-        )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            speeds.forEach {
-                Text(
-                    "${it}x",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Slider(
+                value = speedIndex.toFloat(),
+                onValueChange = { viewModel.setExportPlaybackSpeed(speeds[it.roundToInt().coerceIn(speeds.indices)]) },
+                valueRange = 0f..(speeds.lastIndex).toFloat(),
+                steps = speeds.size - 2,
+                colors = SliderDefaults.colors(
+                    thumbColor = accent,
+                    activeTrackColor = accent,
+                    inactiveTrackColor = trackInactive
+                ),
+                thumb = {
+                    Box(modifier = Modifier.size(18.dp).background(accent, shape = CircleShape))
+                },
+                track = { sliderState ->
+                    SliderDefaults.Track(
+                        sliderState = sliderState,
+                        modifier = Modifier.height(5.dp),
+                        colors = SliderDefaults.colors(
+                            thumbColor = accent,
+                            activeTrackColor = accent,
+                            inactiveTrackColor = trackInactive
+                        ),
+                        drawStopIndicator = null
+                    )
+                }
+            )
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                speeds.forEach {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Box(
+                            Modifier
+                                .width(1.5.dp)
+                                .height(6.dp)
+                                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f))
+                        )
+                        Text(
+                            "${it}x",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         }
 
+        HorizontalDivider(
+            modifier = Modifier.padding(vertical = 4.dp),
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        )
+
         Row(
-            Modifier.fillMaxWidth().padding(top = 6.dp),
+            Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text("Reverse Video & Audio", style = MaterialTheme.typography.titleSmall)
+            Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    "Reverse Video & Audio",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 Text(
                     "Applied on export (preview plays forward)",
                     style = MaterialTheme.typography.bodySmall,
@@ -403,8 +433,8 @@ private fun SpeedAndReversePanel(
                     checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                     checkedTrackColor = MaterialTheme.colorScheme.primary,
                     uncheckedThumbColor = MaterialTheme.colorScheme.primary,
-                    uncheckedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.24f),
-                    uncheckedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+                    uncheckedTrackColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                    uncheckedBorderColor = MaterialTheme.colorScheme.primary
                 )
             )
         }
@@ -414,12 +444,13 @@ private fun SpeedAndReversePanel(
 @Composable
 private fun AudioAndBgmPanel(
     editorState: EditorUiState,
-    viewModel: EditorViewModel
+    viewModel: EditorViewModel,
+    isAudioOnly: Boolean = false
 ) {
     val context = LocalContext.current
     val pickerScope = rememberCoroutineScope()
-    var expandedSegmentId by remember(editorState.audioSegments.firstOrNull()?.id) {
-        mutableStateOf(editorState.audioSegments.firstOrNull()?.id)
+    var expandedSegmentId by remember(editorState.audioSegments.lastOrNull()?.id) {
+        mutableStateOf(editorState.audioSegments.lastOrNull()?.id)
     }
     val audioPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -439,52 +470,77 @@ private fun AudioAndBgmPanel(
                 durationMs = media.durationMs,
                 endMs = media.durationMs
             )
-            if (editorState.externalAudio == null) viewModel.setExternalAudio(audio)
+            if (editorState.audioSegments.isEmpty()) viewModel.setExternalAudio(audio)
             else viewModel.addExternalAudioSegment(audio)
         }
     }
 
     val accent = MaterialTheme.colorScheme.primary
     val inactiveBorder = MaterialTheme.colorScheme.outline
+    val isOriginalReplaced = editorState.audioSegments.any { it.mode == ExternalAudioMode.REPLACE_ORIGINAL }
 
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Background Audio", style = MaterialTheme.typography.titleSmall)
+            Text(
+                if (isAudioOnly) "Audio Mix / Replace" else "Background Audio",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
             if (editorState.audioSegments.isNotEmpty()) {
                 TextButton(
                     onClick = { viewModel.setExternalAudio(null) },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
                 ) {
-                    Text("Remove all", color = MaterialTheme.colorScheme.error, maxLines = 1, softWrap = false)
+                    Text(
+                        if (editorState.audioSegments.size > 1) "Remove all" else "Remove",
+                        color = accent,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
+        }
+        if (isAudioOnly) {
+            Text(
+                "Mix or replace over this track (plays simultaneously). Use Merge to join tracks back-to-back.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else if (isOriginalReplaced) {
+            Text(
+                "Original video audio is muted (Replace mode).",
+                style = MaterialTheme.typography.bodySmall,
+                color = accent
+            )
         }
 
         if (editorState.audioSegments.isEmpty()) {
             OutlinedButton(
                 onClick = { audioPicker.launch(MediaPickerIntents.audio()) },
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("Add audio", modifier = Modifier.padding(start = 6.dp))
+                Icon(Icons.Rounded.Add, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                Text("Add audio", color = accent, modifier = Modifier.padding(start = 6.dp))
             }
         } else {
             editorState.audioSegments.forEachIndexed { index, segment ->
                 val selected = expandedSegmentId == segment.id
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (index > 0) HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        color = MaterialTheme.colorScheme.background,
                         modifier = Modifier.fillMaxWidth().clickable { expandedSegmentId = segment.id }
                     ) {
                         Row(
-                            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 10.dp, end = 4.dp),
+                            Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 12.dp, end = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -495,14 +551,15 @@ private fun AudioAndBgmPanel(
                             )
                             Text(
                                 segment.displayName,
-                                modifier = Modifier.weight(1f).padding(start = 8.dp),
-                                style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.weight(1f).padding(start = 8.dp, end = 8.dp),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 Timecode.formatCompact(segment.mediaDurationMs),
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(end = 4.dp)
                             )
@@ -511,7 +568,7 @@ private fun AudioAndBgmPanel(
                                     Icon(
                                         Icons.Rounded.Close,
                                         contentDescription = "Remove audio segment",
-                                        tint = MaterialTheme.colorScheme.error,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -521,31 +578,56 @@ private fun AudioAndBgmPanel(
 
                     if (selected) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Text("Mode", style = MaterialTheme.typography.labelSmall, modifier = Modifier.width(36.dp))
-                            ExternalAudioMode.entries.forEach { mode ->
-                                val modeSelected = segment.mode == mode
-                                Surface(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .minimumInteractiveComponentSize()
-                                        .heightIn(min = 40.dp)
-                                        .clip(RoundedCornerShape(9.dp))
-                                        .clickable { viewModel.setAudioSegmentMode(segment.id, mode) },
-                                    shape = RoundedCornerShape(9.dp),
-                                    color = if (modeSelected) accent.copy(alpha = 0.15f) else MaterialTheme.colorScheme.surface,
-                                    border = BorderStroke(1.dp, if (modeSelected) accent else inactiveBorder)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
-                                        Text(
-                                            mode.label,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (modeSelected) accent else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
+                            Text(
+                                "Mode",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, inactiveBorder.copy(alpha = 0.55f))
+                            ) {
+                                Row {
+                                    ExternalAudioMode.entries.forEach { mode ->
+                                        val modeSelected = segment.mode == mode
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .heightIn(min = 38.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(if (modeSelected) accent.copy(alpha = 0.18f) else Color.Transparent)
+                                                .clickable { viewModel.setAudioSegmentMode(segment.id, mode) }
+                                                .then(
+                                                    if (modeSelected) {
+                                                        Modifier
+                                                            .padding(0.dp)
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                    } else Modifier
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Surface(
+                                                shape = RoundedCornerShape(10.dp),
+                                                color = Color.Transparent,
+                                                border = if (modeSelected) BorderStroke(1.2.dp, accent) else null
+                                            ) {
+                                                Text(
+                                                    mode.label,
+                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                                    style = MaterialTheme.typography.labelLarge.copy(
+                                                        fontWeight = if (modeSelected) FontWeight.SemiBold else FontWeight.Normal
+                                                    ),
+                                                    color = if (modeSelected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -627,10 +709,11 @@ private fun AudioAndBgmPanel(
             OutlinedButton(
                 onClick = { audioPicker.launch(MediaPickerIntents.audio()) },
                 shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp)
             ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("Add audio track", modifier = Modifier.padding(start = 6.dp))
+                Icon(Icons.Rounded.Add, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
+                Text("Add audio track", color = accent, modifier = Modifier.padding(start = 6.dp))
             }
         }
     }
@@ -782,13 +865,14 @@ private fun MultiClipMergePanel(
     onRemovePrimaryClip: () -> Unit,
     onReorderClip: (clipId: String?, targetPosition: Int) -> Unit,
     onEditClipCrop: (ExtraClipItem) -> Unit,
-    onJumpToClip: (Int) -> Unit
+    onJumpToClip: (Int) -> Unit,
+    isAudioOnly: Boolean = false
 ) {
     var expandedClipId by remember { mutableStateOf<String?>(null) }
     val latestClipIds by rememberUpdatedState(editorState.extraClips.map { it.id })
     val context = LocalContext.current
     val pickerScope = rememberCoroutineScope()
-    val videoPicker = rememberLauncherForActivityResult(
+    val mediaPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
         val uri = result.data?.data ?: return@rememberLauncherForActivityResult
@@ -799,7 +883,11 @@ private fun MultiClipMergePanel(
             )
         }
         pickerScope.launch {
-            val media = inspectPickedMedia(context.applicationContext, uri, "Video Clip")
+            val media = inspectPickedMedia(
+                context.applicationContext,
+                uri,
+                if (isAudioOnly) "Audio Track" else "Video Clip"
+            )
             viewModel.addExtraClip(
                 ExtraClipItem(
                     uri = uri.toString(),
@@ -810,24 +898,29 @@ private fun MultiClipMergePanel(
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text("Merge Videos", style = MaterialTheme.typography.titleSmall)
-            if (editorState.extraClips.isNotEmpty()) {
+    val accent = MaterialTheme.colorScheme.primary
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Text(
-                    "${editorState.extraClips.size + 1} clips",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    if (isAudioOnly) "Merge Audio" else "Merge Videos",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
                 )
+                if (editorState.extraClips.isNotEmpty()) {
+                    Text(
+                        if (isAudioOnly) "${editorState.extraClips.size + 1} tracks" else "${editorState.extraClips.size + 1} clips",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
-        }
-        if (editorState.extraClips.isNotEmpty()) {
             Text(
-                "Tap a thumbnail to jump preview · Drag handle to reorder",
+                if (isAudioOnly) "Drag to reorder tracks" else "Drag to reorder clips",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -841,7 +934,7 @@ private fun MultiClipMergePanel(
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -849,7 +942,7 @@ private fun MultiClipMergePanel(
                     Icon(
                         Icons.Rounded.DragIndicator,
                         contentDescription = "Drag to reorder first clip",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .size(28.dp)
@@ -871,8 +964,11 @@ private fun MultiClipMergePanel(
                             }
                     )
                 }
+                val primaryDuration = (editorState.durationMs - editorState.extraClips.sumOf { it.editedDurationMs }).coerceAtLeast(0L)
                 ClipPreviewThumbnail(
                     uri = primaryClipUri,
+                    isAudioOnly = isAudioOnly,
+                    durationLabel = null,
                     onClick = { onJumpToClip(0) }
                 )
                 Column(
@@ -881,13 +977,14 @@ private fun MultiClipMergePanel(
                 ) {
                     Text(
                         "1. $primaryClipName",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    val primaryDuration = (editorState.durationMs - editorState.extraClips.sumOf { it.editedDurationMs }).coerceAtLeast(0L)
                     Text(
-                        Timecode.formatCompact(primaryDuration),
+                        if (isAudioOnly) "Current track · ${Timecode.formatCompact(primaryDuration)}"
+                        else "Current video · ${Timecode.formatCompact(primaryDuration)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -897,7 +994,7 @@ private fun MultiClipMergePanel(
                         Icon(
                             Icons.Rounded.Close,
                             contentDescription = "Remove primary clip",
-                            tint = MaterialTheme.colorScheme.error,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -955,12 +1052,15 @@ private fun MultiClipMergePanel(
                         )
                         ClipPreviewThumbnail(
                             uri = clip.uri,
+                            isAudioOnly = isAudioOnly,
+                            durationLabel = if (!isAudioOnly) Timecode.formatCompact(clip.editedDurationMs) else null,
                             onClick = { onJumpToClip(idx + 1) }
                         )
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 "${idx + 2}. ${clip.displayName}",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -970,22 +1070,26 @@ private fun MultiClipMergePanel(
                                     clipBadges.takeIf { it.isNotBlank() }
                                 ).joinToString(" · "),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (clipBadges.isNotBlank()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (clipBadges.isNotBlank()) accent else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         IconButton(onClick = { viewModel.removeExtraClip(clip.id) }) {
                             Icon(
                                 Icons.Rounded.Close,
-                                contentDescription = "Remove clip ${idx + 2}",
-                                tint = MaterialTheme.colorScheme.error,
+                                contentDescription = if (isAudioOnly) "Remove track ${idx + 2}" else "Remove clip ${idx + 2}",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                     }
                     if (expandedClipId == clip.id) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                            TextButton(onClick = { onJumpToClip(idx + 1) }) { Text("Jump to clip") }
-                            TextButton(onClick = { onEditClipCrop(clip) }) { Text("Crop clip") }
+                            TextButton(onClick = { onJumpToClip(idx + 1) }) {
+                                Text(if (isAudioOnly) "Jump to track" else "Jump to clip")
+                            }
+                            if (!isAudioOnly) {
+                                TextButton(onClick = { onEditClipCrop(clip) }) { Text("Crop clip") }
+                            }
                         }
                         val clipEnd = clip.effectiveSourceEndMs.coerceAtLeast(clip.sourceStartMs + 1L)
                         var draftClipRange by remember(clip.id, clip.sourceStartMs, clipEnd) {
@@ -1056,13 +1160,25 @@ private fun MultiClipMergePanel(
         }
 
         OutlinedButton(
-            onClick = { videoPicker.launch(MediaPickerIntents.video()) },
+            onClick = {
+                mediaPicker.launch(
+                    if (isAudioOnly) MediaPickerIntents.audio() else MediaPickerIntents.video()
+                )
+            },
             shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.fillMaxWidth()
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
         ) {
-            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+            Icon(Icons.Rounded.Add, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
             Text(
-                if (editorState.extraClips.isEmpty()) "Add video" else "Add another video",
+                when {
+                    isAudioOnly && editorState.extraClips.isEmpty() -> "Add audio"
+                    isAudioOnly -> "Add another audio"
+                    editorState.extraClips.isEmpty() -> "Add video"
+                    else -> "Add another video"
+                },
+                color = accent,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
                 modifier = Modifier.padding(start = 6.dp)
             )
         }
@@ -1070,9 +1186,18 @@ private fun MultiClipMergePanel(
 }
 
 @Composable
-private fun ClipPreviewThumbnail(uri: String, onClick: () -> Unit) {
+private fun ClipPreviewThumbnail(
+    uri: String,
+    isAudioOnly: Boolean = false,
+    durationLabel: String? = null,
+    onClick: () -> Unit
+) {
     val context = LocalContext.current
-    val bitmap by produceState<Bitmap?>(null, uri) {
+    val bitmap by produceState<Bitmap?>(null, uri, isAudioOnly) {
+        if (isAudioOnly) {
+            value = null
+            return@produceState
+        }
         value = withContext(Dispatchers.IO) {
             val retriever = MediaMetadataRetriever()
             try {
@@ -1094,13 +1219,20 @@ private fun ClipPreviewThumbnail(uri: String, onClick: () -> Unit) {
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .size(width = 52.dp, height = 38.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(MaterialTheme.colorScheme.surface)
+            .size(width = if (isAudioOnly) 48.dp else 72.dp, height = 44.dp)
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (isAudioOnly) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f) else MaterialTheme.colorScheme.surface)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        if (bitmap != null) {
+        if (isAudioOnly) {
+            Icon(
+                Icons.Rounded.MusicNote,
+                contentDescription = "Jump to audio track",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp)
+            )
+        } else if (bitmap != null) {
             Image(
                 bitmap = bitmap!!.asImageBitmap(),
                 contentDescription = "Jump to video clip",
@@ -1112,8 +1244,23 @@ private fun ClipPreviewThumbnail(uri: String, onClick: () -> Unit) {
                 Icons.Rounded.PlayArrow,
                 contentDescription = "Jump to video clip",
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(20.dp)
             )
+        }
+        if (durationLabel != null && !isAudioOnly) {
+            Surface(
+                modifier = Modifier.align(Alignment.BottomStart).padding(3.dp),
+                shape = RoundedCornerShape(4.dp),
+                color = Color.Black.copy(alpha = 0.72f)
+            ) {
+                Text(
+                    durationLabel,
+                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

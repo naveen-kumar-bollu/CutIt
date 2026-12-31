@@ -342,11 +342,14 @@ fun VideoWorkspace(
     val keptSegments = remember(editorState.effectiveKeepRange, editorState.cuts) {
         editorState.keptSegments
     }
+    val currentEditorState by rememberUpdatedState(editorState)
+    val currentKeptSegments by rememberUpdatedState(keptSegments)
 
     fun externalAudioSourcePosition(track: ExternalAudioTrack, videoPositionMs: Long): Long? {
+        val state = currentEditorState
         var outputPositionMs = 0L
         var found = false
-        for (segment in keptSegments) {
+        for (segment in currentKeptSegments) {
             if (videoPositionMs < segment.startMs) break
             if (videoPositionMs < segment.endMs) {
                 outputPositionMs += videoPositionMs - segment.startMs
@@ -358,18 +361,19 @@ fun VideoWorkspace(
         if (!found) return null
         val sourceEndMs = track.endMs.takeIf { it > track.startMs } ?: track.durationMs
         val selectedAudioDurationMs = (sourceEndMs - track.startMs).coerceAtLeast(0L)
-        val elapsedMs = (outputPositionMs / editorState.exportPlaybackSpeed.coerceAtLeast(0.25f)).toLong()
+        val elapsedMs = (outputPositionMs / state.exportPlaybackSpeed.coerceAtLeast(0.25f)).toLong()
         if (elapsedMs >= selectedAudioDurationMs) return null
         return track.startMs + elapsedMs
     }
 
     fun outputTimelinePosition(videoPositionMs: Long): Long? {
+        val state = currentEditorState
         var outputPositionMs = 0L
-        for (range in keptSegments) {
+        for (range in currentKeptSegments) {
             if (videoPositionMs < range.startMs) return null
             if (videoPositionMs < range.endMs) {
                 val sourceTimelineMs = outputPositionMs + (videoPositionMs - range.startMs)
-                return (sourceTimelineMs / editorState.exportPlaybackSpeed.coerceAtLeast(0.25f)).toLong()
+                return (sourceTimelineMs / state.exportPlaybackSpeed.coerceAtLeast(0.25f)).toLong()
             }
             outputPositionMs += range.durationMs
         }
@@ -377,14 +381,31 @@ fun VideoWorkspace(
     }
 
     fun syncExternalAudioAt(videoPositionMs: Long, startPlayback: Boolean = player.playWhenReady) {
+        val state = currentEditorState
+        val replaceOriginal = state.audioSegments.any { it.mode == ExternalAudioMode.REPLACE_ORIGINAL } ||
+            (state.audioSegments.isEmpty() && state.externalAudio?.mode == ExternalAudioMode.REPLACE_ORIGINAL)
+        val originalVolume = if (state.isMutedPreview || replaceOriginal) 0f else state.originalAudioVolumeRatio
         val outputPositionMs = outputTimelinePosition(videoPositionMs)
         val activeSegments = outputPositionMs?.let { output ->
-            editorState.audioSegments.filter { output >= it.timelineStartMs && output < it.timelineEndMs }
+            state.audioSegments.filter { segment ->
+                val segmentPlayer = if (segment.id == state.audioSegments.firstOrNull()?.id) {
+                    bgmPlayer
+                } else {
+                    additionalAudioPlayers[segment.id]
+                }
+                val endMs = if (segment.sourceDurationMs > 0L) {
+                    segment.timelineEndMs
+                } else {
+                    val durationFallback = segmentPlayer?.duration?.takeIf { it > 0L } ?: 0L
+                    segment.timelineStartMs + (durationFallback - segment.sourceStartMs).coerceAtLeast(0L)
+                }
+                output >= segment.timelineStartMs && output < endMs
+            }
         }.orEmpty()
         if (activeSegments.isNotEmpty()) {
             val activeIds = activeSegments.mapTo(mutableSetOf()) { it.id }
             activeSegments.forEach { segment ->
-                val segmentPlayer = if (segment.id == editorState.audioSegments.firstOrNull()?.id) {
+                val segmentPlayer = if (segment.id == state.audioSegments.firstOrNull()?.id) {
                     bgmPlayer
                 } else additionalAudioPlayers[segment.id]
                 if (segmentPlayer != null) {
@@ -397,36 +418,33 @@ fun VideoWorkspace(
                     } else if (abs(segmentPlayer.currentPosition - targetMs) > 500L) {
                         segmentPlayer.seekTo(targetMs)
                     }
-                    segmentPlayer.volume = if (editorState.isMutedPreview) 0f else segment.volumeRatio
+                    segmentPlayer.volume = if (state.isMutedPreview) 0f else segment.volumeRatio
                     if (startPlayback) segmentPlayer.play() else segmentPlayer.pause()
                 }
             }
-            if (editorState.audioSegments.firstOrNull()?.id !in activeIds) bgmPlayer.pause()
+            if (state.audioSegments.firstOrNull()?.id !in activeIds) bgmPlayer.pause()
             additionalAudioPlayers.forEach { (id, audioPlayer) -> if (id !in activeIds) audioPlayer.pause() }
-            val replaceOriginal = editorState.audioSegments.any {
-                it.mode == ExternalAudioMode.REPLACE_ORIGINAL
-            }
-            player.volume = if (editorState.isMutedPreview || replaceOriginal) 0f else editorState.originalAudioVolumeRatio
+            player.volume = originalVolume
             return
         }
 
-        if (editorState.audioSegments.isNotEmpty()) {
+        if (state.audioSegments.isNotEmpty()) {
             bgmPlayer.pause()
             additionalAudioPlayers.values.forEach { it.pause() }
-            player.volume = if (editorState.isMutedPreview) 0f else editorState.originalAudioVolumeRatio
+            player.volume = originalVolume
             return
         }
 
-        val track = editorState.externalAudio
+        val track = state.externalAudio
         val audioPositionMs = track?.let { externalAudioSourcePosition(it, videoPositionMs) }
         if (track == null || audioPositionMs == null) {
             bgmPlayer.pause()
-            player.volume = if (editorState.isMutedPreview) 0f else 1f
+            player.volume = if (state.isMutedPreview || replaceOriginal) 0f else 1f
             return
         }
         if (abs(bgmPlayer.currentPosition - audioPositionMs) > 500L) bgmPlayer.seekTo(audioPositionMs)
         if (startPlayback) bgmPlayer.play() else bgmPlayer.pause()
-        player.volume = if (editorState.isMutedPreview || track.mode == ExternalAudioMode.REPLACE_ORIGINAL) 0f else editorState.originalAudioVolumeRatio
+        player.volume = originalVolume
     }
 
     fun seekTimelineTo(targetMs: Long, exact: Boolean = false) {
@@ -769,7 +787,7 @@ fun VideoWorkspace(
     val previewBlock: @Composable (Modifier) -> Unit = { boxModifier ->
         Box(
             modifier = boxModifier
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(CutItMediaBackdrop),
             contentAlignment = Alignment.Center
         ) {
@@ -880,8 +898,9 @@ fun VideoWorkspace(
             }
 
             Row(
-                modifier = Modifier.align(Alignment.BottomEnd).padding(4.dp),
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 if (meta?.isAudioOnly != true) {
                     IconButton(
@@ -907,11 +926,10 @@ fun VideoWorkspace(
                         }
                     ) {
                         Surface(
-                            shape = CircleShape,
-                            color = Color.Black.copy(alpha = 0.68f),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                            shape = RoundedCornerShape(10.dp),
+                            color = Color.Black.copy(alpha = 0.62f)
                         ) {
-                            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
                                 Icon(Icons.Rounded.CameraAlt, contentDescription = "Save frame as PNG", tint = Color.White, modifier = Modifier.size(18.dp))
                             }
                         }
@@ -919,11 +937,10 @@ fun VideoWorkspace(
                 }
                 IconButton(onClick = { isExpandedPreview = !isExpandedPreview }) {
                     Surface(
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.68f),
-                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.14f))
+                        shape = RoundedCornerShape(10.dp),
+                        color = Color.Black.copy(alpha = 0.62f)
                     ) {
-                        Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
                             Icon(
                                 if (isExpandedPreview) Icons.Rounded.FullscreenExit else Icons.Rounded.Fullscreen,
                                 contentDescription = if (isExpandedPreview) "Compact preview" else "Expand preview",
@@ -938,13 +955,13 @@ fun VideoWorkspace(
     }
 
     val transportBlock: @Composable () -> Unit = {
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                 PlayheadTimecode(
                     playhead = editorViewModel.playheadMs,
                     durationMs = durationMs,
                     rotationDegrees = userRotation,
-                    modifier = Modifier.padding(vertical = 2.dp)
+                    modifier = Modifier.padding(top = 4.dp, bottom = 2.dp)
                 )
             }
             Row(
@@ -962,7 +979,7 @@ fun VideoWorkspace(
                 CompactSeekButton("−5s", "Back five seconds") { seekToPosition(editorViewModel.playheadMs.value - 5_000) }
                 CompactSeekButton("−1s", "Back one second") { seekToPosition(editorViewModel.playheadMs.value - 1_000) }
                 Surface(
-                    modifier = Modifier.size(52.dp).clip(CircleShape).clickable(enabled = keptSegments.isNotEmpty()) {
+                    modifier = Modifier.size(58.dp).clip(CircleShape).clickable(enabled = keptSegments.isNotEmpty()) {
                         if (player.isPlaying) {
                             player.pause()
                         } else if (keptSegments.isNotEmpty()) {
@@ -981,7 +998,8 @@ fun VideoWorkspace(
                         Icon(
                             if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = MaterialTheme.colorScheme.onPrimary
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(28.dp)
                         )
                     }
                 }
@@ -1036,7 +1054,8 @@ fun VideoWorkspace(
                     val target = timelineClipDurations.take(clipIdx.coerceIn(0, timelineClipDurations.lastIndex)).sum()
                     seekToPosition(target, exact = true)
                 },
-                selectedToolTab = selectedToolTab
+                selectedToolTab = selectedToolTab,
+                isAudioOnly = meta?.isAudioOnly == true
             )
 
             if (selection != null && durationMs > 0L) {
@@ -1142,6 +1161,7 @@ fun VideoWorkspace(
                     playheadState = editorViewModel.playheadMs,
                     trimMode = editorState.trimMode,
                     cuts = editorState.activeCuts,
+                    isDraftCut = editorState.trimMode == TrimMode.REMOVE_SELECTION && editorState.activeCutIndex !in editorState.cuts.indices,
                     windowStartMs = editorState.windowStartMs,
                     windowEndMs = editorState.effectiveWindowEndMs,
                     zoomLevel = editorState.zoomLevel,
@@ -1275,70 +1295,83 @@ fun VideoWorkspace(
         }
     }
 
-    Column(
-        modifier = modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
+    Column(modifier = modifier.fillMaxSize()) {
         // Top Editor Bar
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 6.dp, end = 16.dp, top = 6.dp, bottom = 6.dp)
+                .heightIn(min = 48.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             IconButton(
                 onClick = onExitEditor,
                 modifier = Modifier.testTag("editor_back_button")
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                Icon(
+                    Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = MaterialTheme.colorScheme.onSurface
+                )
             }
-            Text(
-                meta?.displayName ?: "Editor",
-                modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            IconButton(
-                onClick = onReplaceVideo,
-                enabled = !exportState.isExporting,
-                modifier = Modifier.testTag("editor_replace_button")
+            Spacer(Modifier.weight(1f))
+            Surface(
+                modifier = Modifier
+                    .heightIn(min = 40.dp)
+                    .clip(RoundedCornerShape(50))
+                    .clickable(enabled = !exportState.isExporting, onClick = onReplaceVideo)
+                    .testTag("editor_replace_button"),
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
             ) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Rounded.SwapHoriz,
-                            contentDescription = "Replace media",
-                            tint = if (!exportState.isExporting) MaterialTheme.colorScheme.onSurface
-                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    Icon(
+                        Icons.Rounded.SwapHoriz,
+                        contentDescription = null,
+                        tint = if (!exportState.isExporting) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        "Replace",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (!exportState.isExporting) MaterialTheme.colorScheme.onSurface
+                        else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                        maxLines = 1
+                    )
                 }
             }
             Button(
                 onClick = { showExportSheet = true },
                 enabled = !exportState.isExporting && keptSegments.isNotEmpty(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                shape = RoundedCornerShape(20.dp),
-                modifier = Modifier.padding(start = 4.dp).testTag("editor_export_button")
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                shape = RoundedCornerShape(50),
+                modifier = Modifier.testTag("editor_export_button")
             ) { Text("Export", style = MaterialTheme.typography.labelLarge) }
         }
 
         // Adaptive Layout: side-by-side on tablets/foldables (>= 700.dp), stacked on phones.
-        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+        ) {
             val isWide = maxWidth >= 700.dp
             if (isWide) {
                 Row(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier.fillMaxSize().padding(bottom = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
                     Column(
                         modifier = Modifier.weight(1.05f).fillMaxHeight(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         previewBlock(Modifier.fillMaxWidth().weight(1f))
                         transportBlock()
@@ -1346,26 +1379,33 @@ fun VideoWorkspace(
                     controlsScrollBlock(Modifier.weight(1f).fillMaxHeight())
                 }
             } else {
-                val maxPreviewHeight = if (isExpandedPreview) 390.dp else 184.dp
+                val maxPreviewHeight = if (isExpandedPreview) 390.dp else 216.dp
                 Column(
                     modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    previewBlock(Modifier.fillMaxWidth().heightIn(min = 140.dp, max = maxPreviewHeight))
+                    previewBlock(Modifier.fillMaxWidth().heightIn(min = 156.dp, max = maxPreviewHeight))
                     transportBlock()
                     controlsScrollBlock(Modifier.weight(1f).fillMaxWidth())
                 }
             }
         }
 
-        EditorToolDock(
-            editorState = editorState,
-            selectedToolTab = selectedToolTab,
-            onSelect = { index ->
-                selectedToolTab = if (selectedToolTab == index) -1 else index
-                if (index == 1 && selectedToolTab == 1) isCroppingVisually = true
-            }
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                .navigationBarsPadding()
+        ) {
+            EditorToolDock(
+                editorState = editorState,
+                selectedToolTab = selectedToolTab,
+                onSelect = { index ->
+                    selectedToolTab = if (selectedToolTab == index) -1 else index
+                    if (index == 1 && selectedToolTab == 1) isCroppingVisually = true
+                }
+            )
+        }
     }
 
     if (showExportSheet) {

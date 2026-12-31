@@ -25,7 +25,7 @@ data class EditorUiState(
     val selection: TrimSelection? = null,
     val keepRange: TrimSelection? = null,
     val cuts: List<TrimSelection> = emptyList(),
-    val activeCutIndex: Int = 0,
+    val activeCutIndex: Int = -1,
     val trimMode: TrimMode = TrimMode.KEEP_SELECTION,
     val nudgeStepMs: Long = 1_000L,
     val isLooping: Boolean = true,
@@ -232,7 +232,7 @@ class EditorViewModel : ViewModel() {
                     selection = TrimSelection(0L, durationMs),
                     keepRange = null,
                     cuts = emptyList(),
-                    activeCutIndex = 0,
+                    activeCutIndex = -1,
                     trimMode = TrimMode.KEEP_SELECTION,
                     zoomLevel = 1f,
                     windowStartMs = 0L,
@@ -324,17 +324,29 @@ class EditorViewModel : ViewModel() {
             if (current.trimMode == mode || current.durationMs <= 0L) return@update current
             if (mode == TrimMode.REMOVE_SELECTION) {
                 val keep = current.selection ?: return@update current
-                val index = current.activeCutIndex.coerceIn(0, (current.cuts.size - 1).coerceAtLeast(0))
-                val cut = current.cuts.getOrNull(index) ?: defaultCutIn(keep)
+                // Start in draft mode (activeCutIndex = -1) without mutating cuts.
+                // Nothing is removed until the user explicitly taps "Cut out range".
+                val draft = if (current.activeCutIndex in current.cuts.indices) {
+                    current.cuts[current.activeCutIndex]
+                } else {
+                    defaultCutIn(keep)
+                }
+                val nextActiveIndex = if (current.activeCutIndex in current.cuts.indices) current.activeCutIndex else -1
                 current.copy(
-                    trimMode = mode, keepRange = keep, selection = cut, activeCutIndex = index,
-                    cuts = if (current.cuts.isEmpty()) listOf(cut) else current.cuts,
-                    startError = null, endError = null
+                    trimMode = mode,
+                    keepRange = keep,
+                    selection = draft,
+                    activeCutIndex = nextActiveIndex,
+                    startError = null,
+                    endError = null
                 )
             } else {
                 current.copy(
-                    trimMode = mode, selection = current.keepRange ?: TrimSelection(0L, current.durationMs),
-                    startError = null, endError = null
+                    trimMode = mode,
+                    selection = current.keepRange ?: TrimSelection(0L, current.durationMs),
+                    activeCutIndex = -1,
+                    startError = null,
+                    endError = null
                 )
             }
         }
@@ -493,16 +505,12 @@ class EditorViewModel : ViewModel() {
                 else -> {
                     val updated = TrimSelection(start, end)
                     updatedSelection = updated
-                    val updatedCuts = if (state.trimMode == TrimMode.REMOVE_SELECTION) {
-                        state.cuts.toMutableList().apply {
-                            if (state.activeCutIndex in indices) this[state.activeCutIndex] = updated
-                            else add(updated)
-                        }
+                    val updatedCuts = if (state.trimMode == TrimMode.REMOVE_SELECTION && state.activeCutIndex in state.cuts.indices) {
+                        state.cuts.toMutableList().apply { this[state.activeCutIndex] = updated }
                     } else state.cuts
                     state.copy(
                         selection = updated,
                         cuts = updatedCuts,
-                        activeCutIndex = if (state.trimMode == TrimMode.REMOVE_SELECTION && state.activeCutIndex !in updatedCuts.indices) updatedCuts.lastIndex else state.activeCutIndex,
                         startError = null,
                         endError = null
                     )
@@ -536,21 +544,52 @@ class EditorViewModel : ViewModel() {
         return _uiState.value.endError == null
     }
 
-    fun addCut() {
+    /** Commits the current draft range in Cut Out mode into the list of removed segments. */
+    fun commitPendingCut(): Boolean {
+        val current = _uiState.value
+        if (current.trimMode != TrimMode.REMOVE_SELECTION) return false
+        val draft = current.selection ?: return false
+        if (draft.endMs <= draft.startMs) return false
         recordUndoSnapshot()
-        _uiState.update { current ->
-            val keep = current.effectiveKeepRange ?: return@update current
-            val cuts = current.cuts.toMutableList()
-            val selected = current.selection
-            if (cuts.isEmpty() && selected != null) cuts.add(selected)
-            val nextStart = (selected?.endMs ?: keep.startMs).coerceIn(keep.startMs, keep.endMs - 1L)
-            val nextEnd = (nextStart + 5_000L).coerceAtMost(keep.endMs)
-            val next = if (nextEnd > nextStart) TrimSelection(nextStart, nextEnd) else defaultCutIn(keep)
-            cuts.add(next)
-            current.copy(cuts = cuts, activeCutIndex = cuts.lastIndex, selection = next,
-                startError = null, endError = null)
+        _uiState.update { state ->
+            val updatedCuts = (state.cuts + draft).sortedBy { it.startMs }
+            val committedIndex = updatedCuts.indexOfFirst { it == draft }.coerceAtLeast(0)
+            state.copy(
+                cuts = updatedCuts,
+                activeCutIndex = committedIndex,
+                selection = draft,
+                startError = null,
+                endError = null
+            )
         }
         clampPlayheadToCurrentState()
+        return true
+    }
+
+    /** Prepares a fresh draft range inside the keep range without committing it to cuts yet. */
+    fun startNewDraftCut() {
+        _uiState.update { current ->
+            val keep = current.effectiveKeepRange ?: return@update current
+            val lastEnd = current.cuts.maxOfOrNull { it.endMs } ?: current.selection?.endMs ?: keep.startMs
+            val nextStart = lastEnd.coerceIn(keep.startMs, (keep.endMs - 1L).coerceAtLeast(keep.startMs))
+            val nextEnd = (nextStart + 5_000L).coerceAtMost(keep.endMs)
+            val draft = if (nextEnd > nextStart) TrimSelection(nextStart, nextEnd) else defaultCutIn(keep)
+            current.copy(
+                activeCutIndex = -1,
+                selection = draft,
+                startError = null,
+                endError = null
+            )
+        }
+        clampPlayheadToCurrentState()
+    }
+
+    fun addCut() {
+        if (_uiState.value.activeCutIndex in _uiState.value.cuts.indices) {
+            startNewDraftCut()
+        } else {
+            commitPendingCut()
+        }
     }
 
     fun selectCut(index: Int) {
@@ -566,11 +605,19 @@ class EditorViewModel : ViewModel() {
         recordUndoSnapshot()
         _uiState.update { current ->
             val cuts = current.cuts.toMutableList().apply { removeAt(index) }
-            val nextIndex = index.coerceAtMost(cuts.lastIndex).coerceAtLeast(0)
             val keep = current.effectiveKeepRange ?: return@update current
-            val next = if (current.trimMode == TrimMode.REMOVE_SELECTION) cuts.getOrNull(nextIndex) ?: defaultCutIn(keep) else current.selection
-            current.copy(cuts = cuts, activeCutIndex = nextIndex, selection = next,
-                startError = null, endError = null)
+            val next = if (current.trimMode == TrimMode.REMOVE_SELECTION) {
+                current.selection ?: defaultCutIn(keep)
+            } else {
+                current.selection
+            }
+            current.copy(
+                cuts = cuts,
+                activeCutIndex = -1,
+                selection = next,
+                startError = null,
+                endError = null
+            )
         }
         clampPlayheadToCurrentState()
     }
@@ -579,9 +626,13 @@ class EditorViewModel : ViewModel() {
         recordUndoSnapshot()
         _uiState.update { current ->
             val keep = current.effectiveKeepRange ?: return@update current
-            current.copy(cuts = emptyList(), activeCutIndex = 0,
+            current.copy(
+                cuts = emptyList(),
+                activeCutIndex = -1,
                 selection = if (current.trimMode == TrimMode.REMOVE_SELECTION) defaultCutIn(keep) else current.selection,
-                startError = null, endError = null)
+                startError = null,
+                endError = null
+            )
         }
         clampPlayheadToCurrentState()
     }

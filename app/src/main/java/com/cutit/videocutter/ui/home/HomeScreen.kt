@@ -418,13 +418,22 @@ fun HomeScreen(
     }
 
     Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+        val isEditing = videoUri != null
+        val safePadding = WindowInsets.safeDrawing.asPaddingValues()
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
-                .padding(WindowInsets.safeDrawing.asPaddingValues())
-                .padding(horizontal = 18.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .then(
+                    if (isEditing) {
+                        Modifier.padding(top = safePadding.calculateTopPadding())
+                    } else {
+                        Modifier
+                            .padding(safePadding)
+                            .padding(horizontal = 18.dp, vertical = 12.dp)
+                    }
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (isEditing) 0.dp else 12.dp)
         ) {
             if (videoUri == null) {
                 Row(

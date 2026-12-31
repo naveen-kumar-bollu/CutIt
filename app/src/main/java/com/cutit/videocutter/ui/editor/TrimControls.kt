@@ -15,6 +15,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ContentCut
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -27,6 +28,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.cutit.videocutter.domain.model.TrimSelection
 import com.cutit.videocutter.domain.timecode.Timecode
@@ -87,18 +89,20 @@ fun SequenceSummaryCard(
                             )
                         }
                     }
+                    val isDraftMode = activeCutIndex !in cuts.indices
                     FilledTonalButton(
                         onClick = onAddCut,
                         shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag(if (isDraftMode) "commit_cut_button" else "new_draft_cut_button")
                     ) {
                         Icon(
-                            Icons.Rounded.Add,
+                            if (isDraftMode) Icons.Rounded.ContentCut else Icons.Rounded.Add,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            "Add Cut",
+                            if (isDraftMode) "Cut out range" else "New cut",
                             modifier = Modifier.padding(start = 4.dp),
                             style = MaterialTheme.typography.labelSmall
                         )
@@ -106,10 +110,17 @@ fun SequenceSummaryCard(
                 }
             }
 
-            val allCuts = if (cuts.isNotEmpty()) cuts else listOf(selection)
+            if (cuts.isEmpty()) {
+                Text(
+                    "Position the handles over the part you want to remove, then tap Cut out range. Selected: ${Timecode.formatCompact(selection.startMs)} – ${Timecode.formatCompact(selection.endMs)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             val sequence = buildList {
                 keptSegments.forEach { add(Pair(it, null)) }
-                allCuts.forEachIndexed { index, cut -> add(Pair(cut, index)) }
+                cuts.forEachIndexed { index, cut -> add(Pair(cut, index)) }
             }.sortedBy { it.first.startMs }
 
             Row(
@@ -138,7 +149,7 @@ fun SequenceSummaryCard(
                             }
                         }
                     } else {
-                        val isSelected = (cutIndex == activeCutIndex) || (cuts.isEmpty() && cutIndex == 0)
+                        val isSelected = cutIndex == activeCutIndex
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = if (isSelected) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -149,7 +160,7 @@ fun SequenceSummaryCard(
                             modifier = Modifier.clickable { onSelectCut(cutIndex) }
                         ) {
                             Row(
-                                modifier = Modifier.padding(start = 10.dp, end = if (cuts.size > 1) 0.dp else 10.dp),
+                                modifier = Modifier.padding(start = 10.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
@@ -158,15 +169,13 @@ fun SequenceSummaryCard(
                                     style = MaterialTheme.typography.labelMedium,
                                     color = if (isSelected) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface
                                 )
-                                if (cuts.size > 1) {
-                                    IconButton(onClick = { onRemoveCut(cutIndex) }) {
-                                        Icon(
-                                            Icons.Rounded.Close,
-                                            contentDescription = "Remove cut ${cutIndex + 1}",
-                                            tint = MaterialTheme.colorScheme.error,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
+                                IconButton(onClick = { onRemoveCut(cutIndex) }) {
+                                    Icon(
+                                        Icons.Rounded.Close,
+                                        contentDescription = "Remove cut ${cutIndex + 1}",
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
                             }
                         }

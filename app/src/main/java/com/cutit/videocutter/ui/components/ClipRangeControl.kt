@@ -56,6 +56,7 @@ fun ClipRangeControl(
     playheadState: StateFlow<Long>,
     trimMode: TrimMode = TrimMode.KEEP_SELECTION,
     cuts: List<TrimSelection> = emptyList(),
+    isDraftCut: Boolean = false,
     windowStartMs: Long = 0L,
     windowEndMs: Long = durationMs,
     zoomLevel: Float = 1f,
@@ -340,8 +341,7 @@ fun ClipRangeControl(
                 drawRect(color = keepColor, topLeft = Offset(startX, trackRect.top), size = Size((endX - startX).coerceAtLeast(2f), railThickness))
                 drawRect(color = keepColor, topLeft = Offset(startX, trackRect.bottom - railThickness), size = Size((endX - startX).coerceAtLeast(2f), railThickness))
             } else {
-                val displayCuts = if (cuts.isNotEmpty()) cuts else listOf(dragSelection)
-                for (cut in displayCuts) {
+                for (cut in cuts) {
                     val cStartX = xAt(cut.startMs).coerceIn(trackRect.left, trackRect.right)
                     val cEndX = xAt(cut.endMs).coerceIn(trackRect.left, trackRect.right)
                     drawRect(
@@ -349,6 +349,19 @@ fun ClipRangeControl(
                         topLeft = Offset(cStartX, trackRect.top),
                         size = Size((cEndX - cStartX).coerceAtLeast(2f), trackRect.height)
                     )
+                }
+                if (isDraftCut) {
+                    val dStartX = xAt(dragSelection.startMs).coerceIn(trackRect.left, trackRect.right)
+                    val dEndX = xAt(dragSelection.endMs).coerceIn(trackRect.left, trackRect.right)
+                    val dWidth = (dEndX - dStartX).coerceAtLeast(2f)
+                    val railThickness = 3.dp.toPx()
+                    drawRect(
+                        color = removeColor.copy(alpha = 0.22f),
+                        topLeft = Offset(dStartX, trackRect.top),
+                        size = Size(dWidth, trackRect.height)
+                    )
+                    drawRect(color = removeColor, topLeft = Offset(dStartX, trackRect.top), size = Size(dWidth, railThickness))
+                    drawRect(color = removeColor, topLeft = Offset(dStartX, trackRect.bottom - railThickness), size = Size(dWidth, railThickness))
                 }
             }
         }

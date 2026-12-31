@@ -97,12 +97,27 @@ fun PlayheadTimecode(
 ) {
     val positionMs by playhead.collectAsStateWithLifecycle()
     val rotationTag = if (rotationDegrees != 0) "  ·  ↻$rotationDegrees°" else ""
-    Text(
-        "${Timecode.formatSeconds(positionMs)} / ${Timecode.formatSeconds(durationMs)}$rotationTag",
-        modifier,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.primary
-    )
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            Timecode.formatSeconds(positionMs),
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.primary
+        )
+        Text(
+            "/",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+        )
+        Text(
+            "${Timecode.formatSeconds(durationMs)}$rotationTag",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Normal),
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
 }
 
 @Composable
@@ -116,7 +131,11 @@ fun CompactSeekButton(label: String, description: String, onClick: () -> Unit) {
             .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center
     ) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+            color = MaterialTheme.colorScheme.onSurface
+        )
     }
 }
 
@@ -290,86 +309,74 @@ fun EditorToolDock(editorState: EditorUiState, selectedToolTab: Int, onSelect: (
         Triple(Icons.Rounded.Layers, "Merge", editorState.extraClips.isNotEmpty())
     )
     val effectiveSelectedTab = if (selectedToolTab == -1) 0 else selectedToolTab
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 6.dp, bottom = 2.dp),
-        contentAlignment = Alignment.Center
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .testTag("editor_floating_dock")
     ) {
-        Surface(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .testTag("editor_floating_dock"),
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp,
-            shadowElevation = 8.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                .heightIn(min = 1.dp)
+                .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 5.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                items.forEachIndexed { index, (icon, label, hasEdits) ->
-                    val selected = effectiveSelectedTab == index
-                    val containerColor by animateColorAsState(
-                        targetValue = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                        animationSpec = spring(stiffness = 480f, dampingRatio = 0.85f),
-                        label = "dock_pill_bg_$index"
-                    )
-                    val contentColor by animateColorAsState(
-                        targetValue = when {
-                            selected -> MaterialTheme.colorScheme.onPrimaryContainer
-                            hasEdits -> MaterialTheme.colorScheme.primary
-                            else -> MaterialTheme.colorScheme.onSurfaceVariant
-                        },
-                        animationSpec = spring(stiffness = 480f, dampingRatio = 0.85f),
-                        label = "dock_pill_fg_$index"
-                    )
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 50.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(containerColor)
-                            .clickable { onSelect(index) }
-                            .padding(vertical = 6.dp, horizontal = 2.dp)
-                            .testTag("dock_tool_${label.lowercase(Locale.ROOT)}"),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterVertically)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                icon,
-                                contentDescription = label,
-                                tint = contentColor,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            if (hasEdits) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .offset(x = 5.dp, y = (-2).dp)
-                                        .size(6.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary)
-                                )
-                            }
-                        }
-                        Text(
-                            label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                            ),
-                            color = contentColor,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Clip
+            items.forEachIndexed { index, (icon, label, hasEdits) ->
+                val selected = effectiveSelectedTab == index
+                val contentColor by animateColorAsState(
+                    targetValue = when {
+                        selected -> MaterialTheme.colorScheme.primary
+                        hasEdits -> MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    animationSpec = spring(stiffness = 500f, dampingRatio = 0.9f),
+                    label = "dock_fg_$index"
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 52.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onSelect(index) }
+                        .padding(vertical = 6.dp, horizontal = 2.dp)
+                        .testTag("dock_tool_${label.lowercase(Locale.ROOT)}"),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            icon,
+                            contentDescription = label,
+                            tint = contentColor,
+                            modifier = Modifier.size(22.dp)
                         )
+                        if (hasEdits && !selected) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .offset(x = 5.dp, y = (-2).dp)
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary)
+                            )
+                        }
                     }
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        color = contentColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Clip
+                    )
                 }
             }
         }

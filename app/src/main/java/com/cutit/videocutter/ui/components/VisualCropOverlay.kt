@@ -178,18 +178,19 @@ fun VisualCropOverlay(
         val outside = Path().apply { addRect(Rect(0f, 0f, size.width, size.height)) }
         val inside = Path().apply { addRect(Rect(left, top, right, bottom)) }
         val shade = Path().apply { op(outside, inside, PathOperation.Difference) }
-        drawPath(shade, Color.Black.copy(alpha = 0.62f))
-        drawRect(Color.White, Offset(left, top), Size(cropWidth, cropHeight), style = Stroke(cornerStrokePx))
+        drawPath(shade, Color.Black.copy(alpha = 0.65f))
+        drawRect(Color.White.copy(alpha = 0.72f), Offset(left, top), Size(cropWidth, cropHeight), style = Stroke(1.25.dp.toPx()))
 
         val thirdW = cropWidth / 3f
         val thirdH = cropHeight / 3f
-        val grid = Color.White.copy(alpha = 0.38f)
+        val grid = Color.White.copy(alpha = 0.36f)
         drawLine(grid, Offset(left + thirdW, top), Offset(left + thirdW, bottom), 1.dp.toPx())
         drawLine(grid, Offset(left + 2f * thirdW, top), Offset(left + 2f * thirdW, bottom), 1.dp.toPx())
         drawLine(grid, Offset(left, top + thirdH), Offset(right, top + thirdH), 1.dp.toPx())
         drawLine(grid, Offset(left, top + 2f * thirdH), Offset(right, top + 2f * thirdH), 1.dp.toPx())
 
-        val cornerLength = 16.dp.toPx()
+        val cornerLength = 20.dp.toPx()
+        val cornerStroke = 3.5.dp.toPx()
         val bracketLines = listOf(
             Offset(left, top) to Offset(left + cornerLength, top),
             Offset(left, top) to Offset(left, top + cornerLength),
@@ -201,22 +202,23 @@ fun VisualCropOverlay(
             Offset(right, bottom) to Offset(right, bottom - cornerLength)
         )
         bracketLines.forEach { (start, end) ->
-            drawLine(Color.Black.copy(alpha = 0.85f), start, end, 6.dp.toPx(), cap = StrokeCap.Square)
-            drawLine(Color.White, start, end, 3.dp.toPx(), cap = StrokeCap.Square)
+            drawLine(Color.Black.copy(alpha = 0.45f), start, end, cornerStroke + 2.dp.toPx(), cap = StrokeCap.Square)
+            drawLine(Color.White, start, end, cornerStroke, cap = StrokeCap.Square)
         }
-        if (cropRect.preset.ratio == null) {
-            val edgeLength = 22.dp.toPx()
-            val edgeWidth = 5.dp.toPx()
-            val edgeHandles = listOf(
-                Offset(left, (top + bottom) / 2f) to Offset(left + edgeLength, (top + bottom) / 2f),
-                Offset((left + right) / 2f, top) to Offset((left + right) / 2f, top + edgeLength),
-                Offset(right - edgeLength, (top + bottom) / 2f) to Offset(right, (top + bottom) / 2f),
-                Offset((left + right) / 2f, bottom - edgeLength) to Offset((left + right) / 2f, bottom)
-            )
-            edgeHandles.forEach { (start, end) ->
-                drawLine(Color.Black.copy(alpha = 0.75f), start, end, edgeWidth + 2.dp.toPx(), cap = StrokeCap.Round)
-                drawLine(Color.White, start, end, edgeWidth, cap = StrokeCap.Round)
-            }
+
+        val edgeHalf = 10.dp.toPx()
+        val edgeWidth = 3.dp.toPx()
+        val midX = (left + right) / 2f
+        val midY = (top + bottom) / 2f
+        val edgeTicks = listOf(
+            Offset(midX - edgeHalf, top) to Offset(midX + edgeHalf, top),
+            Offset(midX - edgeHalf, bottom) to Offset(midX + edgeHalf, bottom),
+            Offset(left, midY - edgeHalf) to Offset(left, midY + edgeHalf),
+            Offset(right, midY - edgeHalf) to Offset(right, midY + edgeHalf)
+        )
+        edgeTicks.forEach { (start, end) ->
+            drawLine(Color.Black.copy(alpha = 0.4f), start, end, edgeWidth + 2.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(Color.White, start, end, edgeWidth, cap = StrokeCap.Round)
         }
     }
 }
