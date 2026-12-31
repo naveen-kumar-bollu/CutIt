@@ -3,43 +3,67 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Privacy Policy - CutIt Video Cutter</title>
+    <title>Privacy Policy — CutIt</title>
     <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.6; max-width: 800px; margin: 0 auto; padding: 2rem; color: #333; }
-        h1, h2 { color: #1a2a3d; }
-        a { color: #4da3ff; }
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; line-height: 1.65; max-width: 800px; margin: 0 auto; padding: 2rem 1.25rem; color: #1f242d; background: #fff; }
+        h1 { color: #11161d; margin-bottom: 0.25rem; }
+        h2 { color: #1a2330; margin-top: 1.75rem; font-size: 1.2rem; }
+        a { color: #d94122; }
+        ul { padding-left: 1.25rem; }
+        li { margin-bottom: 0.4rem; }
+        .meta { color: #5c6573; font-size: 0.95rem; margin-top: 0; }
     </style>
 </head>
 <body>
     <h1>Privacy Policy</h1>
-    <p><strong>Effective Date:</strong> January 1, 2025</p>
+    <p class="meta"><strong>App:</strong> CutIt (<code>com.cutit.videocutter</code>) &bull; <strong>Effective Date:</strong> December 30, 2026</p>
 
     <h2>1. Private by Design</h2>
-    <p>CutIt Video Cutter ("CutIt") is built from the ground up to respect your privacy. All video processing, trimming, and editing happens <strong>strictly on your device</strong>. CutIt operates entirely offline and does not upload, share, or transmit your media to any external servers.</p>
+    <p>CutIt is built to respect your privacy. All video and audio editing, trimming, cropping, filtering, merging, overlay rendering, and exporting happen <strong>strictly on your device</strong>. CutIt does not request the <code>INTERNET</code> permission and never uploads, transmits, or shares your media files or personal information with any external server.</p>
 
-    <h2>2. Data Collection and Usage</h2>
-    <p>CutIt <strong>does not collect, transmit, or share</strong> any personal data or usage metrics.
+    <h2>2. Data Collection, Sharing &amp; Analytics</h2>
+    <p>CutIt <strong>does not collect, sell, transmit, or share</strong> any personal data, device identifiers, or usage analytics.</p>
     <ul>
-        <li><strong>Media Files:</strong> When you grant CutIt access to your videos or audio files, they are read locally into the app's temporary cache, processed using local hardware and software components, and saved back to your device storage.</li>
-        <li><strong>Analytics & Tracking:</strong> We do not track you. We do not use third-party analytics SDKs, advertising IDs, or usage trackers.</li>
-    </ul>
-    </p>
-
-    <h2>3. Permissions</h2>
-    <p>To function properly, CutIt requires the following permissions:</p>
-    <ul>
-        <li><strong>Read/Write Storage:</strong> To load the media you select and save the final edited output back to your gallery.</li>
-        <li><strong>Foreground Service (Media Processing):</strong> To keep exports running in the background when you switch away from the app.</li>
-        <li><strong>Notifications:</strong> To show you the progress of your ongoing video exports.</li>
+        <li><strong>No Servers or Accounts:</strong> You do not need to sign in, and CutIt has no backend servers.</li>
+        <li><strong>No Ads or Trackers:</strong> CutIt contains no advertising SDKs, crash-upload SDKs, or third-party analytics trackers.</li>
+        <li><strong>Local Media Access:</strong> Videos, audio tracks, and logo/image overlays you select are accessed only through the system file picker (Storage Access Framework) or Android Photo Picker and processed locally on your device.</li>
     </ul>
 
-    <h2>4. Open Source</h2>
-    <p>CutIt utilizes open-source libraries, including FFmpeg, under their respective licenses. You can view the full list of open-source software and their licenses directly within the app's Open Source Licenses section.</p>
+    <h2>3. Data Stored Locally on Your Device</h2>
+    <p>To support resumeable edits and export history, CutIt stores the following strictly inside the app’s private local storage on your device (Android cloud backup is disabled via <code>android:allowBackup="false"</code>):</p>
+    <ul>
+        <li><strong>Editor Drafts &amp; Settings:</strong> Trim ranges, crop/filter/speed settings, overlay positions, and app preferences (theme, font, default export options).</li>
+        <li><strong>Copied Overlay Assets:</strong> Images you pick as logos/watermarks are copied locally so drafts and background exports keep working.</li>
+        <li><strong>Export History &amp; Temporary Cache:</strong> Metadata for completed exports and temporary files created during FFmpeg processing.</li>
+    </ul>
 
-    <h2>5. Changes to This Policy</h2>
-    <p>We may update our Privacy Policy from time to time. If we make material changes, we will update the "Effective Date" at the top of this page.</p>
+    <h2>4. Permissions &amp; System APIs</h2>
+    <p>CutIt requests only the minimum permissions needed for its features and does <strong>not</strong> request broad storage permissions (<code>READ_EXTERNAL_STORAGE</code>, <code>READ_MEDIA_IMAGES</code>, or <code>READ_MEDIA_VIDEO</code>):</p>
+    <ul>
+        <li><strong>System File Picker &amp; Android Photo Picker (Zero Permission):</strong> Used to open videos/audio, pick logo/image overlays, and choose where to save exported files.</li>
+        <li><strong>Foreground Service &mdash; Media Processing (<code>FOREGROUND_SERVICE</code>, <code>FOREGROUND_SERVICE_MEDIA_PROCESSING</code>):</strong> Keeps long exports running reliably when you switch apps or lock your screen.</li>
+        <li><strong>Notifications (<code>POST_NOTIFICATIONS</code>, optional):</strong> Shows export progress, completion, or failure notifications on Android 13+. You can deny this permission and still export media normally.</li>
+        <li><strong>Modify System Settings (<code>WRITE_SETTINGS</code>, optional):</strong> Requested only if you explicitly choose to set an exported audio clip as your default ringtone, notification sound, or alarm tone.</li>
+    </ul>
 
-    <h2>6. Contact Us</h2>
-    <p>If you have any questions or suggestions about our Privacy Policy, please contact the developer via the Google Play Store contact information.</p>
+    <h2>5. Deleting Your Data</h2>
+    <p>Because CutIt stores no data on external servers, you stay in full control of everything it stores:</p>
+    <ul>
+        <li>Discard drafts from the Home screen or clear finished items from <strong>Export History</strong> inside the app.</li>
+        <li>Delete all local app data, drafts, cached overlays, and preferences anytime via Android <strong>Settings &gt; Apps &gt; CutIt &gt; Storage &gt; Clear storage</strong>, or by uninstalling the app.</li>
+        <li>Exported videos and audio files saved to your device folders remain yours until you delete them from your Files or Gallery app.</li>
+    </ul>
+
+    <h2>6. Children’s Privacy</h2>
+    <p>CutIt does not knowingly collect personal information from anyone, including children under 13, because it operates entirely offline without collecting personal data.</p>
+
+    <h2>7. Open Source Software &amp; Fonts</h2>
+    <p>CutIt uses open-source libraries (including FFmpeg via FFmpegKit Maintained under LGPL v2.1+ / Apache 2.0, AndroidX, Media3, and Kotlin) and bundled fonts (Inter, Space Grotesk, and JetBrains Mono under the SIL Open Font License 1.1). Full license notices are available inside the app under <strong>Settings &gt; About &amp; Legal &gt; Open Source Licenses</strong>.</p>
+
+    <h2>8. Changes to This Policy</h2>
+    <p>If CutIt’s features or data handling change in a future release, this Privacy Policy and its Effective Date above will be updated before the updated app is published.</p>
+
+    <h2>9. Contact Us</h2>
+    <p>If you have questions or concerns about this Privacy Policy, please contact the developer at <a href="mailto:bnaveen806@gmail.com">bnaveen806@gmail.com</a>.</p>
 </body>
 </html>

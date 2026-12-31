@@ -51,7 +51,6 @@
 0:46 Lifecycle Kotlin Extensions
 0:46 Lifecycle Service
 0:46 Lifecycle ViewModel
-0:46 Lifecycle ViewModel
 0:46 Lifecycle ViewModel Compose
 0:46 Lifecycle ViewModel Kotlin Extensions
 0:46 Lifecycle ViewModel with SavedState
@@ -88,7 +87,6 @@
 0:46 WorkManager Kotlin Extensions
 48:44 smart-exception-common
 48:44 smart-exception-java
-94:47 play-services-base
 143:1096 Animal Sniffer
 1241:1892 Checker Framework Annotations
 3135:11357 Error Prone
@@ -105,13 +103,17 @@
 14494:11358 gsfclient
 246973:9116 java_annotations
 256091:11356 kotlinx_atomicfu
-94:47 play-services-basement
-94:47 play-services-oss-licenses
-94:47 play-services-tasks
-267449:64 FFmpegKit Full — Maintained Drop-in Replacement (ffmpeg-kit for Android, SDK 35, 16 KB)
 267515:47 JetBrains Java Annotations
 0:46 Kotlin Stdlib
 267515:47 kotlinx-coroutines-android
 267515:47 kotlinx-coroutines-core
 267515:47 kotlinx-serialization-core
 0:46 JSpecify annotations
+0:46 AnimatedVectorDrawable
+0:46 Compose Material Icons Core
+0:46 Compose Material Icons Extended
+0:46 VectorDrawable
+267564:25092 FFmpegKit Maintained & FFmpeg (LGPL v2.1 / Apache 2.0)
+292657:3072 Inter Font (SIL Open Font License 1.1)
+295730:3088 Space Grotesk Font (SIL Open Font License 1.1)
+298819:3090 JetBrains Mono Font (SIL Open Font License 1.1)

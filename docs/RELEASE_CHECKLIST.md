@@ -1,44 +1,30 @@
-# CutIt release checklist
+# CutIt Release Checklist
 
-Use this checklist after the physical-device test plan passes. A debug build is not a release candidate.
+Use this checklist before promoting a build to Google Play Production. A debug build is not a release candidate.
 
-## Product and reliability
+## Product & reliability
+- [ ] Complete applicable tests in `DEVICE_TEST_PLAN.md` on representative ARM64 physical phones.
+- [ ] Verify Fast Copy vs. Precision exports, multi-part Cut Out stitching, Crop + Blur Canvas, Color Filters, Speed/Reverse, Merge + Crossfade, Audio Waveform trim + Preview, Loudness Normalize, Target Size compression, Track Info metadata editing, and Logo/Text PiP overlays (including GIF export).
+- [ ] Verify access to saved outputs after app restart and after provider permission revocation.
+- [ ] Test long exports under low storage, thermal throttling, memory pressure, and denied notification permission.
+- [ ] Validate TalkBack labels, font scaling, contrast, landscape/tablet layouts, and small screens.
 
-- [ ] Complete every applicable item in `DEVICE_TEST_PLAN.md` on representative ARM64 phones and an x86_64 emulator.
-- [ ] Decide and publish the exact supported input/output codec and container matrix from tested results.
-- [ ] Add a deterministic error when no decoder/encoder/muxer supports a chosen operation; verify failure never appears as success.
-- [ ] Verify a killed worker cannot leave a confusing active job forever; reconcile terminal WorkManager states with history.
-- [ ] Verify access to a saved output after app restart and after provider permission revocation.
-- [ ] Check long exports for storage exhaustion, thermal throttling, memory pressure, and Android foreground-service time limits.
-- [ ] Validate TalkBack, switch access, font scaling, contrast, landscape, and small-screen layouts.
+## Privacy & Play compliance
+- [x] Privacy policy (`docs/index.html`) updated with SAF/Photo Picker, `MEDIA_PROCESSING`, `POST_NOTIFICATIONS`, optional `WRITE_SETTINGS`, local data/deletion, fonts, and contact email (`bnaveen806@gmail.com`).
+- [ ] Push updated `docs/index.html` and confirm `https://naveen-kumar-bollu.github.io/CutIt/` is live over HTTPS.
+- [x] `android:allowBackup="false"` set; no `INTERNET` permission, analytics, ads, or crash-upload SDKs.
+- [x] In-app disclosure added before launching Android's "Modify system settings" screen for Ringtone/Notification/Alarm assignment.
+- [ ] Upload a screen recording showing a background export + progress notification for the `FOREGROUND_SERVICE_MEDIA_PROCESSING` Play Console declaration.
 
-## Privacy and user-facing behavior
+## Open source & legal
+- [x] In-app **Settings > About & Legal > Open Source Licenses** refreshed with full **FFmpegKit Maintained & FFmpeg (LGPL v2.1 / Apache 2.0)** notice and **SIL Open Font License 1.1** notices for Inter, Space Grotesk, and JetBrains Mono.
+- [x] Unused `play-services-*` license entries removed and newly shipped Compose/VectorDrawable entries added.
+- [ ] Review codec patent/licensing requirements for target distribution territories before launch.
+- [ ] Confirm `ffmpeg-kit-full:8.1.9` LGPL build configuration matches your commercial/legal compliance requirements (note: publishes `arm64-v8a` and `x86_64`, no 32-bit ARM/x86).
 
-- [ ] Publish a privacy policy that accurately describes local processing, diagnostics, permissions, and third-party libraries.
-- [ ] Verify file contents are never uploaded; review all runtime dependencies and their network behavior.
-- [ ] Review the requested notification permission wording and verify exports remain understandable if permission is denied.
-- [ ] Confirm the app does not back up selected URIs or export history. The manifest currently disables Android backup.
-- [ ] Add support/contact information, app version display, and a clear explanation of fast-copy versus precision behavior.
-
-## FFmpeg and legal review
-
-- [ ] Review FFmpegKit Maintained's exact pinned artifact, included components, notices, and license obligations before distribution.
-- [ ] Include required license and third-party notices in the app's About/legal screen and release package.
-- [ ] Review codec patent and distribution requirements for the territories where CutIt will be offered.
-- [ ] Confirm the selected artifact supplies the intended encoders; the current `ffmpeg-kit-full` artifact is LGPL, not the GPL encoder bundle.
-- [ ] Test the produced APK/AAB on all shipped ABIs. Version 8.1.9 publishes `arm64-v8a` and `x86_64`, not 32-bit ARM/x86.
-- [ ] Inspect final app size and split delivery behavior; the full FFmpeg artifact is large.
-
-## Android distribution
-
-- [ ] Select final application id, version code/name, launcher icon, screenshots, and store listing.
-- [ ] Create a production signing key, back it up securely, and keep it outside the repository.
-- [ ] Build a signed release AAB, inspect its manifest and native libraries, and install a release-signed artifact on a clean device.
-- [ ] Run Play Console pre-launch checks and resolve policy, target API, native page-size, and compatibility findings.
-- [ ] Confirm crash reporting/diagnostics policy and add a support process before inviting external users.
-
-## Still outside the current implementation
-
-- Hybrid boundary stitching (re-encoded edge GOPs with a stream-copied middle) is not implemented. It requires safe keyframe discovery, codec-compatible joins, and per-container validation.
-- The current precision path re-encodes the selected video/audio to MPEG-4/AAC. It is not lossless and may be slow for long or high-resolution sources.
-- A complete in-app settings/about/legal/support experience and production signing configuration remain to be built.
+## Android distribution & signing
+- [x] In-app Settings screen includes App Version (`VERSION_NAME` / `VERSION_CODE`), Privacy Policy link, and Open Source Licenses viewer.
+- [ ] Create and securely back up a production upload keystore outside git and configure `keystore.properties`.
+- [ ] Increment `VERSION_CODE` and `VERSION_NAME` in `version.properties` when cutting updates.
+- [ ] Build signed release AAB (`./gradlew :app:bundleRelease`), install on a clean device, and pass all Play Console pre-launch checks (including 16 KB page-size alignment).
+- [ ] Upload store listing assets (512×512 icon, 1024×500 feature graphic, 2–8 phone screenshots).

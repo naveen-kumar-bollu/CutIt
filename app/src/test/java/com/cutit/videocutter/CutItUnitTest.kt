@@ -581,6 +581,41 @@ class CutItUnitTest {
         assertEquals(0.34f, pTxt.widthFrac, 0.001f)
         assertEquals(0.95f, pTxt.opacity, 0.001f)
     }
+
+    @Test
+    fun bundledLicenseAssetsAreValidAndIncludeFfmpegAndFonts() {
+        val baseDir = listOf(
+            java.io.File("src/main/assets/licenses"),
+            java.io.File("app/src/main/assets/licenses")
+        ).firstOrNull { it.isDirectory }
+            ?: error("Could not locate assets/licenses directory")
+
+        val textBytes = java.io.File(baseDir, "text").readBytes()
+        val metaLines = java.io.File(baseDir, "metadata").readLines().filter { it.isNotBlank() }
+        assertTrue("Expected non-empty license metadata", metaLines.isNotEmpty())
+
+        val titles = mutableMapOf<String, String>()
+        metaLines.forEach { line ->
+            val parts = line.split(' ', limit = 2)
+            assertEquals("Malformed metadata line: $line", 2, parts.size)
+            val range = parts[0].split(':')
+            val offset = range[0].toInt()
+            val length = range[1].toInt()
+            assertTrue("Out of bounds range for ${parts[1]}", offset >= 0 && length > 0 && offset <= textBytes.size - length)
+            val entryText = String(textBytes, offset, length, Charsets.UTF_8)
+            assertTrue("Empty license text for ${parts[1]}", entryText.isNotBlank())
+            titles[parts[1]] = entryText
+        }
+
+        assertFalse("Unused play-services-oss-licenses entry should be removed", titles.keys.any { it == "play-services-oss-licenses" })
+        val ffmpegEntry = titles.entries.firstOrNull { it.key.contains("FFmpeg", ignoreCase = true) }
+        assertTrue("Expected FFmpeg license entry with full LGPL text", ffmpegEntry != null && ffmpegEntry.value.contains("GNU LESSER GENERAL PUBLIC LICENSE"))
+        listOf("Inter Font", "Space Grotesk Font", "JetBrains Mono Font").forEach { fontName ->
+            val fontEntry = titles.entries.firstOrNull { it.key.contains(fontName) }
+            assertTrue("Expected SIL OFL 1.1 entry for $fontName", fontEntry != null && fontEntry.value.contains("SIL OPEN FONT LICENSE"))
+        }
+    }
 }
+
 
 

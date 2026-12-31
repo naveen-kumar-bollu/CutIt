@@ -173,11 +173,19 @@ fun HistoryItemCard(
     var showToneDialog by remember { mutableStateOf(false) }
 
     if (showToneDialog) {
+        val needsSettingsPermission = !RingtoneHelper.canWriteSettings(context)
         AlertDialog(
             onDismissRequest = { showToneDialog = false },
             title = { Text("Use audio as…") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (needsSettingsPermission) {
+                        Text(
+                            "To change your default tone, Android requires the optional “Modify system settings” permission. You’ll be taken to Settings to allow it.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     listOf(
                         RingtoneTarget.RINGTONE to "Ringtone",
                         RingtoneTarget.NOTIFICATION to "Notification sound",

@@ -1,83 +1,68 @@
-# 🚀 CutIt - Google Play Console Submission Checklist
+# CutIt — Google Play Console Submission Checklist
 
-This document provides a step-by-step guide to successfully submitting **CutIt Video Cutter** to the Google Play Store.
-
----
-
-## 1. App Bundle (.aab) File
-* **File Location:** `app/release/app-release.aab`
-* **File Size:** ~38.3 MB
-* **Status:** Signed, minified with R8, and validated.
-* **Play Console Action:**
-  1. Open [Google Play Console](https://play.google.com/console).
-  2. Go to **Production** (or **Internal Testing**) > **Create new release**.
-  3. Drag and drop `app-release.aab`.
+This guide tracks every step required to publish **CutIt** (`com.cutit.videocutter`) to Google Play.
 
 ---
 
-## 2. Privacy Policy (GitHub Pages)
-* **Live Privacy Policy URL:** `https://naveen-kumar-bollu.github.io/CutIt/`
-* **Play Console Action:**
-  1. Navigate to **App content** > **Privacy Policy**.
-  2. Paste the URL above.
-  3. Click **Save**.
+## 1. Signed Release App Bundle (`.aab`)
+- **Signing status:** Production `keystore.properties` is **not** stored in this repository. Before building for Play Console, create an upload keystore outside git, back it up securely, and add `keystore.properties` locally (or configure Play App Signing).
+- **Build command:** `./gradlew :app:bundleRelease`
+- **Version management:** Increment `VERSION_CODE` and update `VERSION_NAME` in `version.properties` before every upload (currently `1` / `1.0.0`).
+- **SDK targets:** `compileSdk = 36`, `targetSdk = 36`, `minSdk = 24`, R8 minification & resource shrinking enabled.
+- **ABI coverage:** `dev.ffmpegkit-maintained:ffmpeg-kit-full:8.1.9` publishes `arm64-v8a` and `x86_64` (no 32-bit `armeabi-v7a` / `x86`). Confirm 16 KB page-size alignment in Play Console pre-launch checks.
 
-> **Note:** Ensure GitHub Pages is enabled in your GitHub repo settings (**Settings** > **Pages** > Source: `master` branch, `/docs` folder).
+---
+
+## 2. Privacy Policy
+- **Configured in-app URL:** `https://naveen-kumar-bollu.github.io/CutIt/`
+- **Source file:** `docs/index.html` (updated December 30, 2026)
+- **Action:** Push the updated `docs/index.html` to your GitHub Pages branch (`Settings > Pages > /docs`), confirm the URL loads over HTTPS, and paste it in **Play Console > App content > Privacy policy**.
 
 ---
 
 ## 3. Data Safety Questionnaire
-* **Play Console Action:**
-  1. Go to **App content** > **Data safety**.
-  2. **Does your app collect or share any of the required user data types?**  
-     👉 Select **No** *(CutIt processes all media strictly offline on-device).*
-  3. Save and complete the section.
+- **Does your app collect or share any required user data types?** → **No**
+- CutIt has **no `INTERNET` permission**, no analytics, no ads, and no cloud uploads; all editing happens strictly offline on-device.
 
 ---
 
-## 4. Foreground Service Declaration (`MEDIA_PROCESSING`)
-* **Permission Declared:** `FOREGROUND_SERVICE_MEDIA_PROCESSING`
-* **Play Console Action:**
-  1. Go to **App content** > **Foreground services permissions**.
+## 4. Permissions & Foreground Service Declaration (`MEDIA_PROCESSING`)
+- **Storage permissions:** None declared (`READ_EXTERNAL_STORAGE`, `READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO` are not used). Media picking uses SAF and Android Photo Picker (`PickVisualMedia`).
+- **Optional `WRITE_SETTINGS`:** Used only when a user taps **Set Ringtone / Notification / Alarm** in Export History. An in-app explanation is shown before redirecting to Android Settings.
+- **Optional `POST_NOTIFICATIONS`:** Used on Android 13+ for export progress/completion alerts.
+- **Foreground service (`FOREGROUND_SERVICE_MEDIA_PROCESSING`):**
+  1. Go to **Play Console > App content > Foreground services permissions**.
   2. Select **Media Processing**.
-  3. **Justification Text:**  
-     > *"CutIt exports and processes local video/audio files in the background using FFmpeg so the user can continue using their phone while long exports finish without being killed by the Android OS."*
-  4. **Video Proof:** Attach a short screen recording showing a video export starting, moving to the background, and the persistent notification displaying progress.
+  3. **Justification:** *"CutIt exports and processes local video/audio files in the background using FFmpeg so exports finish reliably when the user leaves the app or locks the screen."*
+  4. **Video proof:** Record and attach a short screen video showing an export starting, the app moving to the background, and the persistent progress notification.
 
 ---
 
 ## 5. Main Store Listing Assets
-Prepare and upload the following graphic assets under **Grow > Store presence > Main store listing**:
-
-* **App Icon:** `512 x 512 px` (PNG or JPEG, up to 1 MB)
-* **Feature Graphic:** `1024 x 500 px` (PNG or JPEG, up to 1 MB)
-* **Phone Screenshots:** At least 2 screenshots (Max 8) showing the editor and export options.
-* **Short Description** (Up to 80 chars):  
-  > *Fast, private, and offline video cutter and audio trimmer with lossless export.*
-* **Full Description** (Up to 4000 chars):  
-  > *Highlight zero cloud uploads, privacy by design, fast FFmpeg stream copy trimming, and multi-format export capabilities (MP4, MKV, MOV, WEBM, MP3, M4A).*
+Prepare and upload under **Grow > Store presence > Main store listing**:
+- **App Name** (≤ 30 chars): `CutIt` or `CutIt: Video & Audio Cutter`
+- **App Icon:** `512 × 512 px` PNG/JPEG (≤ 1 MB)
+- **Feature Graphic:** `1024 × 500 px` PNG/JPEG (≤ 1 MB)
+- **Phone Screenshots:** 2–8 screenshots showing Home, Trim/Timeline, Crop & Filters, Logo/Text Overlays, Audio Waveform Trim, and Export options.
+- **Short Description** (≤ 80 chars):
+  > *Private offline video & audio cutter with lossless trim, overlays, and export.*
+- **Full Description** (≤ 4000 chars): Highlight offline privacy, lossless Fast Copy trimming, Precision editing (crop, blur canvas, speed/reverse, filters, logo/text PiP overlays, audio waveform trim, fades, loudness normalize, merge with crossfade), target-size compression, metadata editing, and ringtone export.
 
 ---
 
 ## 6. Target Audience & Content Rating
-* **Target Audience:** Select **13+** (or 18+ depending on your preference).
-* **Content Rating:**
-  1. Go to **App content** > **Content ratings**.
-  2. Complete the short questionnaire (Select **Utility / Productivity** category).
-  3. All answers regarding violence, sexual content, and user-generated content sharing will be **No**.
+- **Target Audience:** Select **13+** (or **18+**).
+- **Content Rating:** Complete the questionnaire under **App content > Content ratings** (Utility / Productivity; no user-generated content sharing, ads, or in-app purchases).
 
 ---
 
-## 7. Open Source Compliance (FFmpeg LGPL)
-* **Built-in Compliance:** The app contains a built-in **"Open Source Licenses"** screen accessible via the footer on the home screen.
-* **Requirement:** Ensures full compliance with the FFmpeg LGPL software license and Google Play policies.
+## 7. Open Source & Font Licensing
+- **In-app location:** **Settings > About & Legal > Open Source Licenses** (reads `app/src/main/assets/licenses/{metadata,text}`).
+- **Included notices:** AndroidX, Media3, WorkManager, Kotlin, **FFmpegKit Maintained & FFmpeg (full LGPL v2.1 + Apache 2.0 notice)**, and bundled fonts (**Inter**, **Space Grotesk**, **JetBrains Mono** under **SIL Open Font License 1.1**).
+- **Before release:** Review codec patent obligations for the countries where you plan to distribute CutIt (e.g., H.264/AAC/MP3), and re-verify license notices whenever dependencies change.
 
 ---
 
-## 8. Diagnostics and Privacy
-* **Crash reporting:** Disabled in the app so media-processing errors and file metadata are not uploaded automatically.
-* **Before release:** If remote crash reporting is introduced later, document the data collected, obtain any required consent, and remove sensitive media paths/metadata from reports.
-
----
-
-🎉 **You are ready to submit! Once all sections above show green checkmarks in Play Console, click "Review and rollout release".**
+## 8. Pre-Release Device QA
+- Install the **release-signed `.aab`** (via Internal Testing or `bundletool`) on at least one physical ARM64 phone.
+- Verify: Fast Copy trim, multi-part Cut Out, Crop + Blur Canvas, Filters + original comparison, Logo & Text PiP overlays (drag/pinch/timing/export), Audio Waveform trim + Preview + fades, Merge + Crossfade, Target Size compression, GIF export, background export notification (and denied-notification fallback), `WRITE_SETTINGS` ringtone flow, and draft resume after process death.
